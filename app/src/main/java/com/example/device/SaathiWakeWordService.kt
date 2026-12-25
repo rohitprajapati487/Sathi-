@@ -28,6 +28,7 @@ import com.example.R
 import com.example.data.IncomingMessageStore
 import com.example.data.WakeWordPhase
 import com.example.data.WakeWordStore
+import java.lang.ref.WeakReference
 import java.util.Locale
 
 private const val TAG = "SaathiWakeWordService"
@@ -35,6 +36,7 @@ private const val CHANNEL_ID = "saathi_wake_word_channel"
 private const val COMMAND_CHANNEL_ID = "saathi_wake_command_channel"
 private const val FOREGROUND_NOTIF_ID = 4101
 private const val COMMAND_NOTIF_ID = 4102
+private const val GREETING_FALLBACK_TIMEOUT_MS = 4_000L
 
 class SaathiWakeWordService : Service() {
 
@@ -44,6 +46,9 @@ class SaathiWakeWordService : Service() {
         const val ACTION_PAUSE = "com.example.action.WAKE_PAUSE"
         const val ACTION_RESUME = "com.example.action.WAKE_RESUME"
         const val EXTRA_WAKE_COMMAND = "extra_wake_command"
+
+        @Volatile
+        private var activeRef: WeakReference<SaathiWakeWordService>? = null
 
         fun start(context: Context) {
             val intent = Intent(context, SaathiWakeWordService::class.java).apply {
@@ -61,6 +66,12 @@ class SaathiWakeWordService : Service() {
         }
 
         fun pause(context: Context) {
+            // Pause synchronously in-process so manual mic immediately gets clean hardware access
+            val instance = activeRef?.get()
+            if (instance != null) {
+                instance.pauseImmediate()
+                return
+            }
             if (WakeWordStore.state.value.phase == WakeWordPhase.STOPPED) return
             val intent = Intent(context, SaathiWakeWordService::class.java).apply {
                 action = ACTION_PAUSE
@@ -70,6 +81,11 @@ class SaathiWakeWordService : Service() {
 
         fun resume(context: Context) {
             if (!WakeWordStore.loadSettings(context).enabled) return
+            val instance = activeRef?.get()
+            if (instance != null) {
+                instance.resumeWithDelay(delayMs = 550L)
+                return
+            }
             val intent = Intent(context, SaathiWakeWordService::class.java).apply {
                 action = ACTION_RESUME
             }
@@ -81,10 +97,15 @@ class SaathiWakeWordService : Service() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
+    private var activeUtteranceId: String? = null
+    private var greetingTimeoutRunnable: Runnable? = null
+
     private var isPaused = false
     private var isDestroyed = false
     private var mode: ListenMode = ListenMode.WAKE_WORD
     private var restartRunnable: Runnable? = null
+    private var consecutiveErrors = 0
+    private var lastNotificationText: String? = null
 
     private enum class ListenMode {
         WAKE_WORD,
@@ -95,8 +116,37 @@ class SaathiWakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeRef = WeakReference(this)
         createNotificationChannels()
         initTts()
+    }
+
+    private fun pauseImmediate() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { pauseImmediate() }
+            return
+        }
+        if (isDestroyed) return
+        isPaused = true
+        cancelScheduledRestart()
+        cancelGreetingTimeout()
+        activeUtteranceId = null
+        runCatching { tts?.stop() }
+        destroyRecognizer()
+        val name = WakeWordStore.loadSettings(this).wakeName
+        WakeWordStore.updateState(WakeWordPhase.PAUSED, wakeName = name)
+        updateForegroundNotification("Paused — mic free hone ka intezaar")
+    }
+
+    private fun resumeWithDelay(delayMs: Long) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { resumeWithDelay(delayMs) }
+            return
+        }
+        if (isDestroyed || !isPaused) return
+        isPaused = false
+        consecutiveErrors = 0
+        startListeningLoop(ListenMode.WAKE_WORD, delayMs = delayMs)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,19 +158,11 @@ class SaathiWakeWordService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
-                isPaused = true
-                cancelScheduledRestart()
-                destroyRecognizer()
-                val name = WakeWordStore.loadSettings(this).wakeName
-                WakeWordStore.updateState(WakeWordPhase.PAUSED, wakeName = name)
-                updateForegroundNotification("Paused — mic free hone ka intezaar")
+                pauseImmediate()
                 return START_STICKY
             }
             ACTION_RESUME -> {
-                if (isPaused) {
-                    isPaused = false
-                    startListeningLoop(ListenMode.WAKE_WORD, delayMs = 250L)
-                }
+                resumeWithDelay(delayMs = 550L)
                 return START_STICKY
             }
             else -> {
@@ -139,7 +181,9 @@ class SaathiWakeWordService : Service() {
                 }
 
                 val settings = WakeWordStore.loadSettings(this)
-                val notification = buildForegroundNotification("Sun raha hoon: \"${settings.wakeName}\" bolein")
+                val initialText = "Sun raha hoon: \"${settings.wakeName}\" bolein"
+                lastNotificationText = initialText
+                val notification = buildForegroundNotification(initialText)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(
                         FOREGROUND_NOTIF_ID,
@@ -151,6 +195,7 @@ class SaathiWakeWordService : Service() {
                 }
 
                 isPaused = false
+                consecutiveErrors = 0
                 if (!SpeechRecognizer.isRecognitionAvailable(this)) {
                     WakeWordStore.updateState(
                         phase = WakeWordPhase.ERROR,
@@ -162,7 +207,7 @@ class SaathiWakeWordService : Service() {
                     return START_NOT_STICKY
                 }
 
-                startListeningLoop(ListenMode.WAKE_WORD, delayMs = 200L)
+                startListeningLoop(ListenMode.WAKE_WORD, delayMs = 350L)
                 return START_STICKY
             }
         }
@@ -178,6 +223,29 @@ class SaathiWakeWordService : Service() {
                         tts?.language = Locale.getDefault()
                     }
                     tts?.setSpeechRate(1.03f)
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) {
+                            if (id != null && id == activeUtteranceId && !isDestroyed && !isPaused) {
+                                activeUtteranceId = null
+                                mainHandler.post {
+                                    cancelGreetingTimeout()
+                                    startListeningLoop(ListenMode.COMMAND, delayMs = 200L)
+                                }
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            if (id != null && id == activeUtteranceId && !isDestroyed && !isPaused) {
+                                activeUtteranceId = null
+                                mainHandler.post {
+                                    cancelGreetingTimeout()
+                                    startListeningLoop(ListenMode.COMMAND, delayMs = 250L)
+                                }
+                            }
+                        }
+                    })
                     isTtsReady = true
                 }
             }
@@ -212,105 +280,113 @@ class SaathiWakeWordService : Service() {
         mainHandler.postDelayed(runnable, delayMs)
     }
 
+    private fun nextBackoffDelayMs(baseMs: Long): Long {
+        consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+        return when (consecutiveErrors) {
+            1 -> baseMs
+            2 -> maxOf(baseMs, 1_600L)
+            3 -> 2_600L
+            4 -> 3_800L
+            else -> 5_000L
+        }
+    }
+
     private fun launchRecognizer() {
-        destroyRecognizer()
+        if (isDestroyed || isPaused) return
         runCatching {
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        if (isDestroyed || isPaused) return
-                        val text = partialResults
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            .orEmpty()
-                        if (text.isBlank()) return
-                        if (mode == ListenMode.WAKE_WORD) {
-                            val settings = WakeWordStore.loadSettings(this@SaathiWakeWordService)
-                            val match = WakeWordStore.matchWakePhrase(text, settings.wakeName)
-                            if (match != null && match.commandAfter.isEmpty()) {
-                                // Trigger immediately on partial wake-word match for snappy response
-                                onWakeWordDetected(match.commandAfter)
-                            }
-                        }
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        if (isDestroyed || isPaused) return
-                        val text = results
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            ?.trim()
-                            .orEmpty()
-                        if (mode == ListenMode.WAKE_WORD) {
-                            val settings = WakeWordStore.loadSettings(this@SaathiWakeWordService)
-                            val match = WakeWordStore.matchWakePhrase(text, settings.wakeName)
-                            if (match != null) {
-                                onWakeWordDetected(match.commandAfter)
-                            } else {
-                                startListeningLoop(ListenMode.WAKE_WORD, delayMs = 350L)
-                            }
-                        } else {
-                            if (text.isNotBlank()) {
-                                handleCapturedCommand(text)
-                            } else {
-                                startListeningLoop(ListenMode.WAKE_WORD, delayMs = 450L)
-                            }
-                        }
-                    }
-
-                    override fun onError(error: Int) {
-                        if (isDestroyed || isPaused) return
-                        when (error) {
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                                WakeWordStore.updateState(
-                                    phase = WakeWordPhase.ERROR,
-                                    statusText = "Microphone permission removed",
-                                    errorMessage = "Microphone permission required."
-                                )
-                                shutdownService()
-                            }
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                                startListeningLoop(mode, delayMs = 900L)
-                            }
-                            SpeechRecognizer.ERROR_AUDIO -> {
-                                startListeningLoop(ListenMode.WAKE_WORD, delayMs = 1200L)
-                            }
-                            else -> {
-                                // No match / timeout — silently return to wake-word loop
-                                startListeningLoop(ListenMode.WAKE_WORD, delayMs = 400L)
-                            }
-                        }
-                    }
-                })
+            val recognizer = speechRecognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also {
+                speechRecognizer = it
             }
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+
+                override fun onResults(results: Bundle?) {
+                    if (isDestroyed || isPaused) return
+                    consecutiveErrors = 0
+                    val text = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (mode == ListenMode.WAKE_WORD) {
+                        val settings = WakeWordStore.loadSettings(this@SaathiWakeWordService)
+                        val match = WakeWordStore.matchWakePhrase(text, settings.wakeName)
+                        if (match != null) {
+                            onWakeWordDetected(match.commandAfter)
+                        } else {
+                            // Calm delay to avoid thrashing SpeechRecognizer on busy phones
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = 900L)
+                        }
+                    } else {
+                        if (text.isNotBlank()) {
+                            handleCapturedCommand(text)
+                        } else {
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = 900L)
+                        }
+                    }
+                }
+
+                override fun onError(error: Int) {
+                    if (isDestroyed || isPaused) return
+                    when (error) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                            WakeWordStore.updateState(
+                                phase = WakeWordPhase.ERROR,
+                                statusText = "Microphone permission removed",
+                                errorMessage = "Microphone permission required."
+                            )
+                            shutdownService()
+                        }
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                            destroyRecognizer()
+                            startListeningLoop(mode, delayMs = nextBackoffDelayMs(2_500L))
+                        }
+                        SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT -> {
+                            destroyRecognizer()
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_000L))
+                        }
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_500L))
+                        }
+                        else -> {
+                            // No match / speech timeout — back off gently instead of tight loop
+                            val delay = nextBackoffDelayMs(1_100L)
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = delay)
+                        }
+                    }
+                }
+            })
 
             val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    if (mode == ListenMode.COMMAND) 1800L else 1200L
+                    if (mode == ListenMode.COMMAND) 2_200L else 1_600L
                 )
             }
-            speechRecognizer?.startListening(recIntent)
+            recognizer.startListening(recIntent)
         }.onFailure { err ->
             Log.e(TAG, "Failed to start wake recognizer", err)
-            startListeningLoop(ListenMode.WAKE_WORD, delayMs = 1200L)
+            destroyRecognizer()
+            startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_500L))
         }
     }
 
     private fun onWakeWordDetected(commandAfter: String) {
         cancelScheduledRestart()
-        destroyRecognizer()
+        cancelGreetingTimeout()
+        consecutiveErrors = 0
+        runCatching { speechRecognizer?.cancel() }
         val settings = WakeWordStore.loadSettings(this)
 
         if (commandAfter.isNotBlank()) {
@@ -335,29 +411,12 @@ class SaathiWakeWordService : Service() {
 
     private fun speakPromptThenListen(greeting: String) {
         if (!isTtsReady) {
-            startListeningLoop(ListenMode.COMMAND, delayMs = 200L)
+            startListeningLoop(ListenMode.COMMAND, delayMs = 250L)
             return
         }
         runCatching {
             val utteranceId = "saathi_wake_${System.nanoTime()}"
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onDone(id: String?) {
-                    if (id == utteranceId && !isDestroyed && !isPaused) {
-                        mainHandler.post {
-                            startListeningLoop(ListenMode.COMMAND, delayMs = 120L)
-                        }
-                    }
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(id: String?) {
-                    if (id == utteranceId && !isDestroyed && !isPaused) {
-                        mainHandler.post {
-                            startListeningLoop(ListenMode.COMMAND, delayMs = 200L)
-                        }
-                    }
-                }
-            })
+            activeUtteranceId = utteranceId
             val containsDevanagari = greeting.any { it in '\u0900'..'\u097F' }
             val desiredLocale = if (containsDevanagari) {
                 Locale.Builder().setLanguage("hi").setRegion("IN").build()
@@ -366,9 +425,25 @@ class SaathiWakeWordService : Service() {
             }
             tts?.setLanguage(desiredLocale)
             tts?.speak(greeting, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+
+            // Safety fallback in case TTS never invokes onDone on certain OEM engines
+            val fallback = Runnable {
+                if (activeUtteranceId == utteranceId && !isDestroyed && !isPaused) {
+                    activeUtteranceId = null
+                    startListeningLoop(ListenMode.COMMAND, delayMs = 150L)
+                }
+            }
+            greetingTimeoutRunnable = fallback
+            mainHandler.postDelayed(fallback, GREETING_FALLBACK_TIMEOUT_MS)
         }.onFailure {
-            startListeningLoop(ListenMode.COMMAND, delayMs = 200L)
+            activeUtteranceId = null
+            startListeningLoop(ListenMode.COMMAND, delayMs = 250L)
         }
+    }
+
+    private fun cancelGreetingTimeout() {
+        greetingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        greetingTimeoutRunnable = null
     }
 
     private fun handleCapturedCommand(command: String) {
@@ -385,8 +460,8 @@ class SaathiWakeWordService : Service() {
             postCommandReadyNotification(command)
         }
 
-        // Return to passive wake-word listening after a brief pause
-        startListeningLoop(ListenMode.WAKE_WORD, delayMs = 1400L)
+        // Return to passive wake-word listening after a comfortable pause
+        startListeningLoop(ListenMode.WAKE_WORD, delayMs = 2_000L)
     }
 
     private fun postCommandReadyNotification(command: String) {
@@ -438,6 +513,7 @@ class SaathiWakeWordService : Service() {
             .setContentTitle("Saathi Wake Word Active")
             .setContentText(contentText)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openPi)
             .addAction(0, "Stop", stopPi)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -445,6 +521,8 @@ class SaathiWakeWordService : Service() {
     }
 
     private fun updateForegroundNotification(contentText: String) {
+        if (contentText == lastNotificationText) return
+        lastNotificationText = contentText
         val mgr = getSystemService(NotificationManager::class.java)
         runCatching { mgr?.notify(FOREGROUND_NOTIF_ID, buildForegroundNotification(contentText)) }
     }
@@ -480,7 +558,7 @@ class SaathiWakeWordService : Service() {
 
     private fun destroyRecognizer() {
         runCatching {
-            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         }
         speechRecognizer = null
@@ -488,7 +566,10 @@ class SaathiWakeWordService : Service() {
 
     private fun shutdownService() {
         isDestroyed = true
+        if (activeRef?.get() === this) activeRef = null
         cancelScheduledRestart()
+        cancelGreetingTimeout()
+        activeUtteranceId = null
         destroyRecognizer()
         runCatching {
             tts?.stop()
@@ -503,7 +584,10 @@ class SaathiWakeWordService : Service() {
     override fun onDestroy() {
         if (!isDestroyed) {
             isDestroyed = true
+            if (activeRef?.get() === this) activeRef = null
             cancelScheduledRestart()
+            cancelGreetingTimeout()
+            activeUtteranceId = null
             destroyRecognizer()
             runCatching {
                 tts?.stop()

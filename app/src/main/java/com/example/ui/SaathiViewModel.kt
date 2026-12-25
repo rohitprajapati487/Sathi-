@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -68,6 +70,7 @@ class SaathiViewModel(
 ) : ViewModel() {
 
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = DeviceActionExecutor(appContext)
     private val voiceController = VoiceController(appContext)
     private val aiRepository = SaathiAiRepository()
@@ -345,15 +348,26 @@ class SaathiViewModel(
     }
 
     fun startVoiceReplyFor(message: IncomingMessage) {
+        val wakeWasActive = wakeWordState.value.phase == WakeWordPhase.LISTENING_FOR_NAME ||
+            wakeWordState.value.phase == WakeWordPhase.LISTENING_COMMAND ||
+            wakeWordState.value.phase == WakeWordPhase.GREETING
         SaathiWakeWordService.pause(appContext)
         voiceController.stopSpeaking()
-        voiceController.startListening { spoken ->
-            val trimmed = spoken.trim()
-            if (trimmed.isNotEmpty()) {
-                _activeReplyDraft.value = trimmed
-                sendIncomingReply(message.id, trimmed)
+        val launch = {
+            voiceController.startListening(
+                onEnded = { SaathiWakeWordService.resume(appContext) }
+            ) { spoken ->
+                val trimmed = spoken.trim()
+                if (trimmed.isNotEmpty()) {
+                    _activeReplyDraft.value = trimmed
+                    sendIncomingReply(message.id, trimmed)
+                }
             }
-            SaathiWakeWordService.resume(appContext)
+        }
+        if (wakeWasActive) {
+            mainHandler.postDelayed(launch, 160L)
+        } else {
+            launch()
         }
     }
 
@@ -564,13 +578,24 @@ class SaathiViewModel(
     }
 
     fun startVoiceCommand() {
+        val wakeWasActive = wakeWordState.value.phase == WakeWordPhase.LISTENING_FOR_NAME ||
+            wakeWordState.value.phase == WakeWordPhase.LISTENING_COMMAND ||
+            wakeWordState.value.phase == WakeWordPhase.GREETING
         SaathiWakeWordService.pause(appContext)
         voiceController.stopSpeaking()
-        voiceController.startListening { spoken ->
-            if (spoken.isNotBlank()) {
-                sendMessage(spoken)
+        val launch = {
+            voiceController.startListening(
+                onEnded = { SaathiWakeWordService.resume(appContext) }
+            ) { spoken ->
+                if (spoken.isNotBlank()) {
+                    sendMessage(spoken)
+                }
             }
-            SaathiWakeWordService.resume(appContext)
+        }
+        if (wakeWasActive) {
+            mainHandler.postDelayed(launch, 160L)
+        } else {
+            launch()
         }
     }
 
@@ -843,6 +868,7 @@ class SaathiViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        mainHandler.removeCallbacksAndMessages(null)
         executor.release()
         voiceController.release()
     }
