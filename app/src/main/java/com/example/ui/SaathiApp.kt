@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -46,6 +48,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +90,7 @@ import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.WebsiteAuditDialog
 import com.example.ui.theme.SaathiTheme
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -103,9 +120,23 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 }
 
 @Composable
-fun AppContent(auth: FirebaseAuth = Firebase.auth) {
-    val currentUser by auth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+fun AppContent(auth: FirebaseAuth? = null) {
+    val context = LocalContext.current
+    val resolvedAuth = remember(auth, context) {
+        auth ?: runCatching {
+            if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth else null
+        }.getOrNull()
+    }
+
+    if (resolvedAuth == null) {
+        SaathiTheme(darkTheme = true) {
+            FirebaseConfigMissingScreen()
+        }
+        return
+    }
+
+    val currentUser by resolvedAuth.authStateFlow()
+        .collectAsStateWithLifecycle(initialValue = resolvedAuth.currentUser)
     val user = currentUser
 
     if (user == null) {
@@ -125,7 +156,7 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                         val db = FirebaseFirestore.getInstance(databaseId)
                         SaathiViewModel(
                             appContext = app.applicationContext,
-                            firestoreRepository = SaathiFirestoreRepository(db = db, auth = auth),
+                            firestoreRepository = SaathiFirestoreRepository(db = db, auth = resolvedAuth),
                             currentUserId = user.uid,
                             userDisplayName = user.displayName ?: "User",
                             userEmail = user.email ?: ""
@@ -139,6 +170,74 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                     viewModel = saathiViewModel,
                     isDarkTheme = isDarkTheme
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FirebaseConfigMissingScreen() {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CloudOff,
+                        contentDescription = "Firebase configuration missing",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Firebase Config Missing",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Yeh APK GitHub Actions par bina google-services.json ke build hua hai, isliye Google Sign-In aur AI abhi connect nahi ho sakte.\n\n" +
+                            "Fix karne ke 2 tareeke:\n" +
+                            "1. Ready connected APK seedha AI Studio → Settings / Export se download karein.\n" +
+                            "2. Ya GitHub repo → Settings → Secrets and variables → Actions mein GOOGLE_SERVICES_JSON secret add karke Build Debug APK dubara chalayein.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Start
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(
+                        onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("secret", "GOOGLE_SERVICES_JSON"))
+                            Toast.makeText(context, "GOOGLE_SERVICES_JSON copied", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("copy_secret_name_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = null
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Copy GOOGLE_SERVICES_JSON")
+                    }
+                }
             }
         }
     }
