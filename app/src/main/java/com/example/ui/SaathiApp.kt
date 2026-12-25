@@ -74,8 +74,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.R
 import com.example.auth.signOutUser
+import com.example.readDebugAppCheckToken
 import com.example.data.SaathiFirestoreRepository
 import com.example.data.WakeWordPhase
 import com.example.ui.components.VoiceListeningBanner
@@ -535,13 +537,37 @@ fun SaathiApp(
             onDismissRequest = { showAccountDialog = false },
             title = { Text(viewModel.userDisplayName) },
             text = {
-                Text(
-                    text = if (viewModel.userEmail.isNotBlank()) {
-                        "${viewModel.userEmail}\n\nAapke notes aur action logs Google Cloud mein safely synced hain."
-                    } else {
-                        "Aapke notes aur action logs Google Cloud mein safely synced hain."
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = if (viewModel.userEmail.isNotBlank()) {
+                            "${viewModel.userEmail}\n\nAapke notes aur action logs Google Cloud mein safely synced hain."
+                        } else {
+                            "Aapke notes aur action logs Google Cloud mein safely synced hain."
+                        }
+                    )
+                    if (BuildConfig.DEBUG) {
+                        Button(
+                            onClick = {
+                                val token = readDebugAppCheckToken(context)
+                                if (token != null) {
+                                    viewModel.copyToClipboard(token)
+                                    viewModel.showToast("Debug token copied! Firebase App Check → Manage debug tokens mein add karein.")
+                                } else {
+                                    viewModel.showToast("Pehle chat mein ek message bhejkar token generate karein.")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("copy_app_check_token_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = null
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Copy App Check Debug Token")
+                        }
                     }
-                )
+                }
             },
             confirmButton = {
                 TextButton(

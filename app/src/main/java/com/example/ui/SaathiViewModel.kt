@@ -512,8 +512,7 @@ class SaathiViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI audit analysis failed", e)
-                val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Audit AI analysis fail ho gaya. Dobara try karein."
+                val msg = formatAiError(e)
                 _uiState.value = AssistantUiState.Error(msg)
                 appendErrorBubble(msg)
             }
@@ -694,11 +693,20 @@ class SaathiViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI request failed", e)
-                val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "AI connect nahi ho saka. Internet aur try again check karein."
+                val msg = formatAiError(e)
                 _uiState.value = AssistantUiState.Error(msg)
                 appendErrorBubble(msg)
             }
+        }
+    }
+
+    private fun formatAiError(e: Exception): String {
+        val raw = e.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "AI connect nahi ho saka. Internet aur try again check karein."
+        return if (raw.contains("app check", ignoreCase = true)) {
+            "$raw\n\nFix: Upar Profile icon → Copy App Check Debug Token dabao, aur Firebase Console → Security → App Check → Manage debug tokens mein add karke Retry karein."
+        } else {
+            raw
         }
     }
 
