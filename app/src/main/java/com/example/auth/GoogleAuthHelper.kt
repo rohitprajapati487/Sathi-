@@ -25,6 +25,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 private const val TAG = "Auth"
 
@@ -127,22 +128,37 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                withTimeout(20_000L) {
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                }
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type")
+                onAuthError("Unexpected credential type: ${cred.type}")
             }
         } catch (e: NoCredentialException) {
             Log.w(TAG, "No Google account available on device: ${e.message}", e)
             onAuthError("Is device mein koi Google account nahi mila. Settings mein Google account add karke dubara try karein.")
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val detail = e.message.orEmpty().trim()
+            val looksLikeConfigError = detail.contains("reauth", ignoreCase = true) ||
+                detail.contains("developer", ignoreCase = true) ||
+                detail.contains("28444") ||
+                detail.contains("16") ||
+                detail.contains("10")
+            Log.w(TAG, "Google Sign-In cancelled/rejected: $detail", e)
+            if (looksLikeConfigError) {
+                onAuthError("Google Sign-In rejected ($detail). Firebase Console mein SHA-1 aur Google Sign-In provider check karein.")
+            } else if (detail.isNotEmpty() && !detail.contains("user", ignoreCase = true)) {
+                onAuthError("Google Sign-In ruk gaya: $detail")
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            val msg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+            onAuthError("Sign-In fail hua: $msg")
         }
     }
 }
