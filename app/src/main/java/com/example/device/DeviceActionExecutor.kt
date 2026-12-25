@@ -13,6 +13,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.AlarmClock
@@ -58,7 +59,20 @@ class DeviceActionExecutor(private val context: Context) {
 
     fun hasFlashlight(): Boolean = torchCameraId != null
 
-    fun isFlashlightOn(): Boolean = torchEnabled
+    fun isFlashlightOn(): Boolean = currentTorchState()
+
+    private fun currentTorchState(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val actual = runCatching {
+                torchCameraId?.let { cameraManager?.isTorchModeOn(it) }
+            }.getOrNull()
+            if (actual != null) {
+                torchEnabled = actual
+                return actual
+            }
+        }
+        return torchEnabled
+    }
 
     fun readDeviceStatus(): DeviceStatus {
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -97,7 +111,7 @@ class DeviceActionExecutor(private val context: Context) {
             totalStorageGb = totalGb,
             mediaVolumePercent = volPercent,
             hasFlashlight = hasFlashlight(),
-            isFlashlightOn = torchEnabled
+            isFlashlightOn = currentTorchState()
         )
     }
 
@@ -109,7 +123,7 @@ class DeviceActionExecutor(private val context: Context) {
                 feedbackMessage = "Is device mein flashlight available nahi hai.",
                 torchStateAfter = false
             )
-        val newState = targetState ?: !torchEnabled
+        val newState = targetState ?: !currentTorchState()
         return try {
             cameraManager?.setTorchMode(camId, newState)
             torchEnabled = newState
@@ -126,7 +140,7 @@ class DeviceActionExecutor(private val context: Context) {
                 success = false,
                 statusLabel = "Error",
                 feedbackMessage = "Flashlight toggle nahi ho saki: ${e.localizedMessage ?: "unknown error"}",
-                torchStateAfter = torchEnabled
+                torchStateAfter = currentTorchState()
             )
         }
     }
@@ -425,7 +439,8 @@ class DeviceActionExecutor(private val context: Context) {
     }
 
     private fun composeEmail(to: String, subject: String, body: String): ActionExecutionResult {
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$to")).apply {
+        val safeTo = Uri.encode(to.trim(), "@._-+")
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$safeTo")).apply {
             putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, body)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

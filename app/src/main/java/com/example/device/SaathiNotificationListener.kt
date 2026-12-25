@@ -66,6 +66,12 @@ class SaathiNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        runCatching { handleNotificationPosted(sbn) }.onFailure { error ->
+            Log.w(TAG, "Failed to process notification", error)
+        }
+    }
+
+    private fun handleNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
         val pkg = sbn.packageName ?: return
         if (pkg == packageName) return
@@ -91,8 +97,8 @@ class SaathiNotificationListener : NotificationListenerService() {
             notificationKey = sbn.key,
             packageName = pkg,
             appLabel = appLabel,
-            sender = sender.ifBlank { appLabel },
-            text = text.ifBlank { "(New message)" },
+            sender = sender.take(120).ifBlank { appLabel },
+            text = text.take(2000).ifBlank { "(New message)" },
             timestampMillis = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
             replyAction = replyAction,
             remoteInput = remoteInput

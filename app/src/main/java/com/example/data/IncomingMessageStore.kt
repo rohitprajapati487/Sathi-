@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 private const val TAG = "IncomingMessageStore"
 private const val MAX_STORED_MESSAGES = 30
@@ -79,7 +80,7 @@ object IncomingMessageStore {
                 context.contentResolver,
                 "enabled_notification_listeners"
             ).orEmpty()
-            flat.contains(context.packageName)
+            flat.split(":").any { it.trim() == context.packageName }
         }
     }
 
@@ -107,7 +108,7 @@ object IncomingMessageStore {
             existing.packageName == message.packageName &&
                 existing.sender.equals(message.sender, ignoreCase = true) &&
                 existing.text == message.text &&
-                (message.timestampMillis - existing.timestampMillis) < DUPLICATE_WINDOW_MS
+                abs(message.timestampMillis - existing.timestampMillis) <= DUPLICATE_WINDOW_MS
         }
         if (duplicate != null) {
             return false

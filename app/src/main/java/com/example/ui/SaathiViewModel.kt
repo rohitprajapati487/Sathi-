@@ -278,7 +278,9 @@ class SaathiViewModel(
                 }
                 viewModelScope.launch {
                     firestoreRepository.addActionLog(
-                        actionType = DeviceActionType.SEND_WHATSAPP.wireName,
+                        actionType = replyActionTypeFor(
+                            IncomingMessageStore.messages.value.firstOrNull { it.id == messageId }?.packageName.orEmpty()
+                        ).wireName,
                         title = "Message Reply",
                         summary = successMsg,
                         statusLabel = "Replied",
@@ -290,6 +292,14 @@ class SaathiViewModel(
             .onFailure { err ->
                 _toastEvent.tryEmit(err.localizedMessage ?: "Reply nahi bhej saka.")
             }
+    }
+
+    private fun replyActionTypeFor(packageName: String): DeviceActionType = when {
+        packageName.startsWith("com.whatsapp") -> DeviceActionType.SEND_WHATSAPP
+        packageName == "com.google.android.apps.messaging" ||
+            packageName == "com.samsung.android.messaging" ||
+            packageName == "com.android.mms" -> DeviceActionType.SEND_SMS
+        else -> DeviceActionType.NONE
     }
 
     fun requestQuickReplies(message: IncomingMessage) {
@@ -572,7 +582,7 @@ class SaathiViewModel(
                     type = DeviceActionType.TOGGLE_FLASHLIGHT,
                     title = result.statusLabel,
                     summary = result.feedbackMessage,
-                    torchOn = result.torchStateAfter
+                    torchOn = result.torchStateAfter.takeIf { result.success }
                 ).toJsonString()
             )
         }
