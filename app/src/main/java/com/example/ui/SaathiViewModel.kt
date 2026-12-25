@@ -656,6 +656,7 @@ class SaathiViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        executor.release()
         voiceController.release()
     }
 }

@@ -13,8 +13,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
-import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.StatFs
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -57,22 +58,37 @@ class DeviceActionExecutor(private val context: Context) {
     @Volatile
     private var torchEnabled: Boolean = false
 
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchCameraId) {
+                torchEnabled = enabled
+            }
+        }
+
+        override fun onTorchModeUnavailable(cameraId: String) {
+            if (cameraId == torchCameraId) {
+                torchEnabled = false
+            }
+        }
+    }
+
+    init {
+        runCatching {
+            cameraManager?.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper()))
+        }
+    }
+
+    fun release() {
+        runCatching {
+            cameraManager?.unregisterTorchCallback(torchCallback)
+        }
+    }
+
     fun hasFlashlight(): Boolean = torchCameraId != null
 
     fun isFlashlightOn(): Boolean = currentTorchState()
 
-    private fun currentTorchState(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val actual = runCatching {
-                torchCameraId?.let { cameraManager?.isTorchModeOn(it) }
-            }.getOrNull()
-            if (actual != null) {
-                torchEnabled = actual
-                return actual
-            }
-        }
-        return torchEnabled
-    }
+    private fun currentTorchState(): Boolean = torchEnabled
 
     fun readDeviceStatus(): DeviceStatus {
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
