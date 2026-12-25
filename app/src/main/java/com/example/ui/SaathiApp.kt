@@ -61,13 +61,17 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.auth.signOutUser
 import com.example.data.SaathiFirestoreRepository
+import com.example.data.WakeWordPhase
 import com.example.ui.components.VoiceListeningBanner
+import com.example.ui.components.WakeWordStatusBanner
 import com.example.ui.screens.ActionHubScreen
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.IncomingReplyPromptCard
 import com.example.ui.screens.MessagesScreen
+import com.example.ui.screens.MiniAppPlayerDialog
 import com.example.ui.screens.NotesScreen
+import com.example.ui.screens.WebsiteAuditDialog
 import com.example.ui.theme.SaathiTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -147,6 +151,8 @@ fun SaathiApp(
 ) {
     var currentTab by rememberSaveable { mutableStateOf(SaathiTab.ASSISTANT) }
     var showAccountDialog by remember { mutableStateOf(false) }
+    var showAuditDialog by remember { mutableStateOf(false) }
+    var playingMiniApp by remember { mutableStateOf<Pair<String, String>?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -160,6 +166,7 @@ fun SaathiApp(
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val isTtsEnabled by viewModel.isTtsEnabled.collectAsStateWithLifecycle()
+    val isCodingMode by viewModel.isCodingMode.collectAsStateWithLifecycle()
     val notesState by viewModel.notesState.collectAsStateWithLifecycle()
     val actionLogsState by viewModel.actionLogsState.collectAsStateWithLifecycle()
     val incomingMessages by viewModel.incomingMessages.collectAsStateWithLifecycle()
@@ -170,6 +177,9 @@ fun SaathiApp(
     val activeReplyDraft by viewModel.activeReplyDraft.collectAsStateWithLifecycle()
     val replySuggestionsMap by viewModel.replySuggestionsMap.collectAsStateWithLifecycle()
     val loadingSuggestionId by viewModel.loadingSuggestionId.collectAsStateWithLifecycle()
+    val wakeWordState by viewModel.wakeWordState.collectAsStateWithLifecycle()
+    val wakeWordSettings by viewModel.wakeWordSettings.collectAsStateWithLifecycle()
+    val auditUiState by viewModel.auditUiState.collectAsStateWithLifecycle()
 
     val unreadMsgCount = remember(incomingMessages) {
         incomingMessages.count { !it.isReplied && !it.isDismissed }
@@ -296,6 +306,17 @@ fun SaathiApp(
                         }
                     }
 
+                    AnimatedVisibility(
+                        visible = wakeWordState.phase != WakeWordPhase.STOPPED &&
+                            wakeWordState.phase != WakeWordPhase.ERROR
+                    ) {
+                        WakeWordStatusBanner(
+                            state = wakeWordState,
+                            onStop = { viewModel.setWakeWordEnabled(false) },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+
                     AnimatedVisibility(visible = currentTab != SaathiTab.ASSISTANT && voiceState.isListening) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp)) {
                             VoiceListeningBanner(
@@ -318,6 +339,7 @@ fun SaathiApp(
                                 voiceState = voiceState,
                                 isTtsEnabled = isTtsEnabled,
                                 isDarkTheme = isDarkTheme,
+                                isCodingMode = isCodingMode,
                                 quickSuggestions = viewModel.quickSuggestions,
                                 onInputChanged = viewModel::onInputChanged,
                                 onSendMessage = { viewModel.sendMessage(overrideText = it) },
@@ -329,6 +351,7 @@ fun SaathiApp(
                                 onShowMessage = viewModel::showToast,
                                 onToggleTts = viewModel::toggleTts,
                                 onToggleTheme = viewModel::toggleTheme,
+                                onToggleCodingMode = viewModel::toggleCodingMode,
                                 onClearChat = viewModel::clearChat,
                                 onOpenAccount = { showAccountDialog = true },
                                 onToggleTorch = viewModel::toggleFlashlightQuick,
@@ -337,6 +360,8 @@ fun SaathiApp(
                                 onSpeakMessage = viewModel::speakMessage,
                                 onCopyText = viewModel::copyToClipboard,
                                 onShareText = viewModel::shareText,
+                                onSaveCodeNote = viewModel::saveCodeNote,
+                                onPlayCode = { title, html -> playingMiniApp = title to html },
                                 onRetry = viewModel::retryLastMessage
                             )
 
@@ -361,6 +386,11 @@ fun SaathiApp(
                                 deviceStatus = deviceStatus,
                                 installedApps = installedApps,
                                 smartTools = viewModel.smartTools,
+                                wakeWordState = wakeWordState,
+                                wakeWordSettings = wakeWordSettings,
+                                onToggleWakeWord = viewModel::setWakeWordEnabled,
+                                onSaveWakeName = viewModel::saveWakeName,
+                                onShowMessage = viewModel::showToast,
                                 onRefreshStatus = viewModel::refreshDeviceStatus,
                                 onToggleTorch = viewModel::toggleFlashlightQuick,
                                 onOpenCamera = viewModel::openCameraQuick,
@@ -368,8 +398,12 @@ fun SaathiApp(
                                 onOpenSettings = viewModel::openSettingsQuick,
                                 onLaunchApp = viewModel::launchInstalledApp,
                                 onRunSmartTool = { tool ->
-                                    currentTab = SaathiTab.ASSISTANT
-                                    viewModel.sendMessage(overrideText = tool.prompt)
+                                    if (tool.id == "website_audit") {
+                                        showAuditDialog = true
+                                    } else {
+                                        currentTab = SaathiTab.ASSISTANT
+                                        viewModel.sendMessage(overrideText = tool.prompt)
+                                    }
                                 }
                             )
 
@@ -426,6 +460,29 @@ fun SaathiApp(
                     Text("Close")
                 }
             }
+        )
+    }
+
+    playingMiniApp?.let { (title, html) ->
+        MiniAppPlayerDialog(
+            title = title,
+            htmlContent = html,
+            onShareHtml = viewModel::shareText,
+            onDismiss = { playingMiniApp = null }
+        )
+    }
+
+    if (showAuditDialog) {
+        WebsiteAuditDialog(
+            state = auditUiState,
+            onScanUrl = viewModel::runWebsiteAudit,
+            onCopyReport = viewModel::copyToClipboard,
+            onAskAiFix = { report ->
+                showAuditDialog = false
+                currentTab = SaathiTab.ASSISTANT
+                viewModel.askAiToAnalyzeAudit(report)
+            },
+            onDismiss = { showAuditDialog = false }
         )
     }
 }

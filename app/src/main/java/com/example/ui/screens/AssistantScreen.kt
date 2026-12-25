@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.LightMode
@@ -97,6 +98,7 @@ fun AssistantScreen(
     voiceState: VoiceUiState,
     isTtsEnabled: Boolean,
     isDarkTheme: Boolean,
+    isCodingMode: Boolean,
     quickSuggestions: List<String>,
     onInputChanged: (String) -> Unit,
     onSendMessage: (String?) -> Unit,
@@ -108,6 +110,7 @@ fun AssistantScreen(
     onShowMessage: (String) -> Unit,
     onToggleTts: () -> Unit,
     onToggleTheme: () -> Unit,
+    onToggleCodingMode: () -> Unit,
     onClearChat: () -> Unit,
     onOpenAccount: () -> Unit,
     onToggleTorch: () -> Unit,
@@ -116,6 +119,8 @@ fun AssistantScreen(
     onSpeakMessage: (String) -> Unit,
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
+    onSaveCodeNote: (language: String, code: String) -> Unit,
+    onPlayCode: (title: String, html: String) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -196,10 +201,25 @@ fun AssistantScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = if (uiState is AssistantUiState.Thinking) "Soch raha hoon…" else "Hindi • Hinglish • English",
+                    text = when {
+                        uiState is AssistantUiState.Thinking -> "Soch raha hoon…"
+                        isCodingMode -> "Coding Mode ON • Code + Copy"
+                        else -> "Hindi • Hinglish • English"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (uiState is AssistantUiState.Thinking) MaterialTheme.colorScheme.primary
+                    color = if (uiState is AssistantUiState.Thinking || isCodingMode) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            IconButton(
+                onClick = onToggleCodingMode,
+                modifier = Modifier.testTag("toggle_coding_mode_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Code,
+                    contentDescription = stringResource(R.string.cd_toggle_coding_mode),
+                    tint = if (isCodingMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -287,6 +307,8 @@ fun AssistantScreen(
                         onSpeak = onSpeakMessage,
                         onCopy = onCopyText,
                         onShare = onShareText,
+                        onSaveCodeNote = onSaveCodeNote,
+                        onPlayCode = onPlayCode,
                         onRetry = onRetry
                     )
                 }
@@ -403,7 +425,11 @@ fun AssistantScreen(
                         onValueChange = onInputChanged,
                         placeholder = {
                             Text(
-                                text = stringResource(R.string.input_placeholder),
+                                text = if (isCodingMode) {
+                                    stringResource(R.string.coding_input_placeholder)
+                                } else {
+                                    stringResource(R.string.input_placeholder)
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

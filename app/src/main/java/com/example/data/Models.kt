@@ -125,6 +125,8 @@ data class ChatMessage(
     val action: MobileAction? = null,
     val actionResult: ActionExecutionResult? = null,
     val followUps: List<String> = emptyList(),
+    val codeSnippet: String? = null,
+    val codeLanguage: String? = null,
     val isError: Boolean = false
 )
 

@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,21 +37,28 @@ import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +66,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -61,11 +74,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.example.R
 import com.example.data.DeviceStatus
 import com.example.data.InstalledAppInfo
 import com.example.data.SmartToolPrompt
+import com.example.data.WakeWordPhase
+import com.example.data.WakeWordSettings
+import com.example.data.WakeWordState
 import java.util.Locale
 
 private data class ControlTileSpec(
@@ -83,6 +100,11 @@ fun ActionHubScreen(
     deviceStatus: DeviceStatus,
     installedApps: List<InstalledAppInfo>,
     smartTools: List<SmartToolPrompt>,
+    wakeWordState: WakeWordState,
+    wakeWordSettings: WakeWordSettings,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onSaveWakeName: (String) -> Unit,
+    onShowMessage: (String) -> Unit,
     onRefreshStatus: () -> Unit,
     onToggleTorch: () -> Unit,
     onOpenCamera: () -> Unit,
@@ -191,6 +213,16 @@ fun ActionHubScreen(
 
         item(key = "device_pulse_card") {
             DeviceStatusHeroCard(status = deviceStatus, onAdjustVolume = onAdjustVolume)
+        }
+
+        item(key = "wake_word_card") {
+            WakeWordControlCard(
+                state = wakeWordState,
+                settings = wakeWordSettings,
+                onToggleWakeWord = onToggleWakeWord,
+                onSaveWakeName = onSaveWakeName,
+                onShowMessage = onShowMessage
+            )
         }
 
         item(key = "hardware_grid") {
@@ -559,6 +591,144 @@ private fun InstalledAppShortcutCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun WakeWordControlCard(
+    state: WakeWordState,
+    settings: WakeWordSettings,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onSaveWakeName: (String) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val micNeededMsg = stringResource(R.string.wake_word_permission_needed)
+    var nameDraft by remember(settings.wakeName) { mutableStateOf(settings.wakeName) }
+
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            onToggleWakeWord(true)
+        } else {
+            onShowMessage(micNeededMsg)
+        }
+    }
+
+    val isActive = state.phase != WakeWordPhase.STOPPED && state.phase != WakeWordPhase.ERROR
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = if (isActive) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        border = BorderStroke(
+            1.dp,
+            if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isActive) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Hearing,
+                        contentDescription = null,
+                        tint = if (isActive) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.wake_word_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isActive) state.statusText else stringResource(R.string.wake_word_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = settings.enabled,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            val missing = mutableListOf<String>()
+                            if (ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                missing.add(Manifest.permission.RECORD_AUDIO)
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                missing.add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            if (missing.isEmpty()) {
+                                onToggleWakeWord(true)
+                            } else {
+                                permissionsLauncher.launch(missing.toTypedArray())
+                            }
+                        } else {
+                            onToggleWakeWord(false)
+                        }
+                    },
+                    modifier = Modifier.testTag("switch_wake_word")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it.take(24) },
+                    label = { Text(stringResource(R.string.wake_name_label)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("wake_name_input")
+                )
+                Button(
+                    onClick = { onSaveWakeName(nameDraft) },
+                    enabled = nameDraft.isNotBlank() && nameDraft.trim() != settings.wakeName,
+                    modifier = Modifier.testTag("save_wake_name_button")
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            }
         }
     }
 }

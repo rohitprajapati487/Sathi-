@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -30,10 +33,12 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Email
@@ -41,6 +46,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Message
@@ -74,15 +80,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
 import com.example.R
 import com.example.data.ActionExecutionResult
 import com.example.data.ChatMessage
 import com.example.data.DeviceActionType
 import com.example.data.DeviceStatus
 import com.example.data.MobileAction
+import com.example.data.WakeWordPhase
+import com.example.data.WakeWordState
 
 fun iconForAction(type: DeviceActionType): ImageVector = when (type) {
     DeviceActionType.OPEN_APP -> Icons.Filled.Apps
@@ -210,6 +221,8 @@ fun SaathiMessageBubble(
     onSpeak: (String) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
+    onSaveCodeNote: (language: String, code: String) -> Unit,
+    onPlayCode: (title: String, html: String) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -321,6 +334,25 @@ fun SaathiMessageBubble(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+
+                    if (!message.codeSnippet.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val lang = message.codeLanguage?.takeIf { it.isNotBlank() } ?: "code"
+                        val runnable = isRunnableHtml(lang, message.codeSnippet)
+                        CodeBlockCard(
+                            language = lang,
+                            code = message.codeSnippet,
+                            onCopy = { onCopy(message.codeSnippet) },
+                            onSaveNote = { onSaveCodeNote(lang, message.codeSnippet) },
+                            onPlay = if (runnable) {
+                                {
+                                    val title = extractHtmlTitle(message.codeSnippet)
+                                        ?: message.text.take(36).ifBlank { "Live Mini-App" }
+                                    onPlayCode(title, message.codeSnippet)
+                                }
+                            } else null
+                        )
+                    }
 
                     message.action?.let { action ->
                         Spacer(modifier = Modifier.height(12.dp))
@@ -587,6 +619,212 @@ fun VoiceListeningBanner(
                     imageVector = Icons.Filled.Stop,
                     contentDescription = stringResource(R.string.listening_hint),
                     tint = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+        }
+    }
+}
+
+fun isRunnableHtml(language: String?, code: String): Boolean {
+    val normLang = language?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    val normCode = code.trim().lowercase(Locale.ROOT)
+    if (normLang == "html" || normLang == "htm") return true
+    return normCode.contains("<!doctype html") ||
+        normCode.contains("<html") ||
+        (normCode.contains("<script") && (normCode.contains("<canvas") || normCode.contains("<body")))
+}
+
+private fun extractHtmlTitle(html: String): String? {
+    val match = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        .find(html)
+    return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+@Composable
+fun CodeBlockCard(
+    language: String,
+    code: String,
+    onCopy: () -> Unit,
+    onSaveNote: () -> Unit,
+    onPlay: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val lines = code.trimEnd().lines()
+    val numberedWidth = (lines.size.toString().length * 10 + 14).dp
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("code_block_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Code,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = language.uppercase(Locale.US),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onPlay != null) {
+                    FilledTonalButton(
+                        onClick = onPlay,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.testTag("play_code_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_play_app),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = stringResource(R.string.action_play_app),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                }
+                IconButton(
+                    onClick = onSaveNote,
+                    modifier = Modifier.testTag("save_code_note_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.BookmarkAdd,
+                        contentDescription = stringResource(R.string.cd_save_code_note),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier.testTag("copy_code_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCopy,
+                        contentDescription = stringResource(R.string.action_copy_code),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 10.dp, horizontal = 10.dp)
+            ) {
+                Column(modifier = Modifier.width(numberedWidth)) {
+                    lines.forEachIndexed { index, _ ->
+                        Text(
+                            text = "${index + 1}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 19.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f)
+                        )
+                    }
+                }
+                SelectionContainer {
+                    Column {
+                        lines.forEach { line ->
+                            Text(
+                                text = line.ifEmpty { " " },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    lineHeight = 19.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WakeWordStatusBanner(
+    state: WakeWordState,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isResponding = state.phase == WakeWordPhase.GREETING ||
+        state.phase == WakeWordPhase.LISTENING_COMMAND
+    val containerColor = if (isResponding) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+    }
+    val contentColor = if (isResponding) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("wake_word_status_banner"),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isResponding) Icons.Filled.GraphicEq else Icons.Filled.Hearing,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = state.statusText,
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onStop,
+                modifier = Modifier.testTag("wake_word_stop_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Stop,
+                    contentDescription = "Stop Wake Word",
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

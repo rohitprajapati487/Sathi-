@@ -23,9 +23,17 @@ import com.example.data.MobileAction
 import com.example.data.NoteItem
 import com.example.data.SaathiFirestoreRepository
 import com.example.data.SmartToolPrompt
+import com.example.data.WakeWordPhase
+import com.example.data.WakeWordSettings
+import com.example.data.WakeWordState
+import com.example.data.WakeWordStore
 import com.example.device.DeviceActionExecutor
+import com.example.device.SaathiWakeWordService
 import com.example.device.VoiceController
 import com.example.device.VoiceUiState
+import com.example.network.WebsiteAuditReport
+import com.example.network.WebsiteAuditor
+import com.example.ui.screens.WebsiteAuditUiState
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -48,6 +56,7 @@ private const val TAG = "SaathiViewModel"
 private const val PREFS_NAME = "saathi_prefs"
 private const val KEY_DARK_THEME = "dark_theme"
 private const val KEY_TTS_ENABLED = "tts_enabled"
+private const val KEY_CODING_MODE = "coding_mode_enabled"
 private const val STOP_TIMEOUT_MS = 5_000L
 
 class SaathiViewModel(
@@ -70,6 +79,9 @@ class SaathiViewModel(
 
     private val _isTtsEnabled = MutableStateFlow(prefs.getBoolean(KEY_TTS_ENABLED, false))
     val isTtsEnabled: StateFlow<Boolean> = _isTtsEnabled.asStateFlow()
+
+    private val _isCodingMode = MutableStateFlow(prefs.getBoolean(KEY_CODING_MODE, false))
+    val isCodingMode: StateFlow<Boolean> = _isCodingMode.asStateFlow()
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
@@ -113,6 +125,14 @@ class SaathiViewModel(
 
     private val _loadingSuggestionId = MutableStateFlow<String?>(null)
     val loadingSuggestionId: StateFlow<String?> = _loadingSuggestionId.asStateFlow()
+
+    val wakeWordState: StateFlow<WakeWordState> = WakeWordStore.state
+
+    private val _wakeWordSettings = MutableStateFlow(WakeWordStore.loadSettings(appContext))
+    val wakeWordSettings: StateFlow<WakeWordSettings> = _wakeWordSettings.asStateFlow()
+
+    private val _auditUiState = MutableStateFlow<WebsiteAuditUiState>(WebsiteAuditUiState.Idle)
+    val auditUiState: StateFlow<WebsiteAuditUiState> = _auditUiState.asStateFlow()
 
     val notesState: StateFlow<CloudListState<List<NoteItem>>> =
         firestoreRepository.observeNotes(currentUserId)
@@ -186,6 +206,30 @@ class SaathiViewModel(
             title = "Study Helper",
             subtitle = "Kisi bhi topic ko simple samjho",
             prompt = "AI aur Machine Learning ka difference bahut hi simple Hinglish mein samjhao."
+        ),
+        SmartToolPrompt(
+            id = "coder",
+            title = "Code Helper",
+            subtitle = "Code likho, fix ya explain karo",
+            prompt = "Python mein ek simple calculator program likho jo add, subtract, multiply aur divide kare, aur short Hinglish explanation do."
+        ),
+        SmartToolPrompt(
+            id = "game_maker",
+            title = "Game Maker",
+            subtitle = "Playable HTML5 game seedha app mein khelo",
+            prompt = "Ek fun, colorful, mobile-friendly Snake game banao single-file HTML5 + CSS + JavaScript mein (no external links), big on-screen arrow buttons aur score/restart ke saath taaki main Play dabakar yahin khel sakun."
+        ),
+        SmartToolPrompt(
+            id = "apk_workflow",
+            title = "APK Build Workflow",
+            subtitle = "GitHub Actions se cloud APK banao",
+            prompt = "Ek ready-to-use GitHub Actions workflow YAML file banao (.github/workflows/build-apk.yml) jo Android project ke push ya manual trigger par debug APK build karke downloadable artifact upload kare (JDK 21, Gradle wrapper, least-privilege permissions). Hinglish mein 2 line mein batao isey GitHub par kaise chalayein."
+        ),
+        SmartToolPrompt(
+            id = "website_audit",
+            title = "Website Bug Checker",
+            subtitle = "URL daalkar bugs, speed, security & SEO check karo",
+            prompt = ""
         )
     )
 
@@ -195,6 +239,52 @@ class SaathiViewModel(
         refreshDeviceStatus()
         loadInstalledApps()
         observeIncomingMessagePrompts()
+        observeWakeWordCommands()
+    }
+
+    private fun observeWakeWordCommands() {
+        viewModelScope.launch {
+            WakeWordStore.consumePendingCommand()?.let { pending ->
+                sendMessage(overrideText = pending)
+            }
+            WakeWordStore.commandEvents.collect { command ->
+                WakeWordStore.consumePendingCommand()
+                if (command.isNotBlank()) {
+                    sendMessage(overrideText = command)
+                }
+            }
+        }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        val updated = _wakeWordSettings.value.copy(enabled = enabled)
+        _wakeWordSettings.value = updated
+        WakeWordStore.saveSettings(appContext, updated)
+        if (enabled) {
+            runCatching { SaathiWakeWordService.start(appContext) }
+                .onSuccess {
+                    _toastEvent.tryEmit("Wake Word ON — \"${updated.wakeName}\" bolein!")
+                }
+                .onFailure {
+                    Log.e(TAG, "Failed to start wake word service", it)
+                    val reverted = updated.copy(enabled = false)
+                    _wakeWordSettings.value = reverted
+                    WakeWordStore.saveSettings(appContext, reverted)
+                    _toastEvent.tryEmit("Wake Word start nahi ho saka.")
+                }
+        } else {
+            SaathiWakeWordService.stop(appContext)
+            _toastEvent.tryEmit("Wake Word OFF")
+        }
+    }
+
+    fun saveWakeName(name: String) {
+        val cleaned = name.trim().take(24)
+        if (cleaned.isEmpty()) return
+        val updated = _wakeWordSettings.value.copy(wakeName = cleaned)
+        _wakeWordSettings.value = updated
+        WakeWordStore.saveSettings(appContext, updated)
+        _toastEvent.tryEmit("Ab aap mujhe \"$cleaned\" bolkar bula sakte ho!")
     }
 
     private fun observeIncomingMessagePrompts() {
@@ -255,6 +345,7 @@ class SaathiViewModel(
     }
 
     fun startVoiceReplyFor(message: IncomingMessage) {
+        SaathiWakeWordService.pause(appContext)
         voiceController.stopSpeaking()
         voiceController.startListening { spoken ->
             val trimmed = spoken.trim()
@@ -262,6 +353,7 @@ class SaathiViewModel(
                 _activeReplyDraft.value = trimmed
                 sendIncomingReply(message.id, trimmed)
             }
+            SaathiWakeWordService.resume(appContext)
         }
     }
 
@@ -363,6 +455,71 @@ class SaathiViewModel(
         _toastEvent.tryEmit(if (next) "Voice reply ON" else "Voice reply OFF")
     }
 
+    fun toggleCodingMode() {
+        val next = !_isCodingMode.value
+        _isCodingMode.value = next
+        prefs.edit().putBoolean(KEY_CODING_MODE, next).apply()
+        _toastEvent.tryEmit(if (next) "Coding Mode ON" else "Coding Mode OFF")
+    }
+
+    fun saveCodeNote(language: String, code: String) {
+        val title = "${language.uppercase()} Snippet"
+        addNote(title = title, content = code, category = "Code")
+    }
+
+    fun runWebsiteAudit(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return
+        if (_auditUiState.value is WebsiteAuditUiState.Scanning) return
+        _auditUiState.value = WebsiteAuditUiState.Scanning(trimmed)
+        viewModelScope.launch {
+            WebsiteAuditor.audit(trimmed)
+                .onSuccess { report ->
+                    _auditUiState.value = WebsiteAuditUiState.Success(report)
+                }
+                .onFailure { err ->
+                    _auditUiState.value = WebsiteAuditUiState.Error(
+                        err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Website scan nahi ho saki. URL aur internet check karein."
+                    )
+                }
+        }
+    }
+
+    fun askAiToAnalyzeAudit(report: WebsiteAuditReport) {
+        if (_uiState.value is AssistantUiState.Thinking) return
+        val userLabel = "Website audit & bug fix: ${report.finalUrl} (Score ${report.score}/100)"
+        _messages.value = _messages.value + ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = userLabel
+        )
+        _uiState.value = AssistantUiState.Thinking
+        viewModelScope.launch {
+            try {
+                val response = aiRepository.analyzeWebsiteAudit(report)
+                _messages.value = _messages.value + ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = response.reply,
+                    followUps = response.followUps,
+                    codeSnippet = response.codeSnippet,
+                    codeLanguage = response.codeLanguage
+                )
+                _uiState.value = AssistantUiState.Idle
+                if (_isTtsEnabled.value) voiceController.speak(response.reply)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI audit analysis failed", e)
+                val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Audit AI analysis fail ho gaya. Dobara try karein."
+                _uiState.value = AssistantUiState.Error(msg)
+                appendErrorBubble(msg)
+            }
+        }
+    }
+
     fun showToast(message: String) {
         if (message.isNotBlank()) {
             _toastEvent.tryEmit(message)
@@ -408,20 +565,24 @@ class SaathiViewModel(
     }
 
     fun startVoiceCommand() {
+        SaathiWakeWordService.pause(appContext)
         voiceController.stopSpeaking()
         voiceController.startListening { spoken ->
             if (spoken.isNotBlank()) {
                 sendMessage(spoken)
             }
+            SaathiWakeWordService.resume(appContext)
         }
     }
 
     fun stopVoiceCommand() {
         voiceController.stopListening()
+        SaathiWakeWordService.resume(appContext)
     }
 
     fun clearVoiceError() {
         voiceController.clearError()
+        SaathiWakeWordService.resume(appContext)
     }
 
     fun clearChat() {
@@ -471,12 +632,28 @@ class SaathiViewModel(
                 val status = executor.readDeviceStatus()
                 _deviceStatus.value = status
 
-                val response = aiRepository.askSaathi(
-                    userText = textToSend,
-                    attachedBitmap = imageToSend,
-                    history = conversationHistory.toList(),
-                    deviceStatus = status
-                )
+                val auditUrl = if (imageToSend == null) {
+                    WebsiteAuditor.extractAuditUrlFromPrompt(textToSend)
+                } else null
+
+                val response = if (auditUrl != null) {
+                    val report = WebsiteAuditor.audit(auditUrl).getOrElse { err ->
+                        throw IllegalStateException(
+                            err.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Website scan nahi ho saki: $auditUrl"
+                        )
+                    }
+                    _auditUiState.value = WebsiteAuditUiState.Success(report)
+                    aiRepository.analyzeWebsiteAudit(report)
+                } else {
+                    aiRepository.askSaathi(
+                        userText = textToSend,
+                        attachedBitmap = imageToSend,
+                        history = conversationHistory.toList(),
+                        deviceStatus = status,
+                        codingMode = _isCodingMode.value
+                    )
+                }
 
                 val execResult = response.action?.let { action ->
                     executeAndLogAction(action)
@@ -488,7 +665,9 @@ class SaathiViewModel(
                     text = response.reply,
                     action = response.action,
                     actionResult = execResult,
-                    followUps = response.followUps
+                    followUps = response.followUps,
+                    codeSnippet = response.codeSnippet,
+                    codeLanguage = response.codeLanguage
                 )
 
                 _messages.value = _messages.value + assistantMessage

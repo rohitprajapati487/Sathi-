@@ -9,6 +9,11 @@
     <!-- Runtime permission for Voice Command Speech Recognition -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Foreground microphone wake-word listening & notification display (Android 13+/14+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Normal install-time permission for setting alarms and timers -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
@@ -84,6 +89,11 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".device.SaathiWakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 
 </manifest>
