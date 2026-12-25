@@ -1,0 +1,73 @@
+<resources>
+    <string name="app_name">Saathi AI</string>
+    <string name="nav_assistant">Saathi</string>
+    <string name="nav_messages">Messages</string>
+    <string name="nav_controls">Controls</string>
+    <string name="nav_notes">Notes</string>
+
+    <string name="notif_listener_label">Saathi Message Reader</string>
+    <string name="messages_title">Smart Replies</string>
+    <string name="messages_subtitle">Incoming messages read karega aur poochega kya reply karna hai</string>
+    <string name="notif_access_title">Notification Access Enable Karein</string>
+    <string name="notif_access_body">WhatsApp, SMS, Telegram aur baaki apps ke incoming messages padhne aur bolkar poochhne ke liye Notification Access ON karein.</string>
+    <string name="notif_access_button">Settings Kholo</string>
+    <string name="notif_access_active">Notification Access Active</string>
+    <string name="notif_access_active_body">Naya message aate hi Saathi batayega ki kiska message hai aur poochega kya reply karna hai.</string>
+    <string name="setting_announce_title">Bolkar Bataye</string>
+    <string name="setting_announce_desc">Msg aane par sender ka naam bole aur reply poochhe</string>
+    <string name="setting_read_body_title">Message Text Padhe</string>
+    <string name="setting_read_body_desc">Message ke andar kya likha hai wo bhi bolkar sunaye</string>
+    <string name="setting_auto_listen_title">Auto Mic ON (App mein)</string>
+    <string name="setting_auto_listen_desc">Poochhne ke turant baad reply sunne ke liye mic start kare</string>
+    <string name="empty_messages_title">Abhi koi naya message nahi</string>
+    <string name="empty_messages_body">Jab WhatsApp, SMS ya Telegram par message aayega, woh yahan dikhega aur Saathi aapse reply poochega.</string>
+    <string name="prompt_question">Kya reply karna hai?</string>
+    <string name="action_speak_reply">Bolkar Reply</string>
+    <string name="action_send_reply">Bhejo</string>
+    <string name="action_ai_suggest">AI Suggestions</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="reply_placeholder">Apna reply likhein ya mic dabakar bolein…</string>
+
+    <string name="hero_greeting">Namaste! Main hoon Saathi</string>
+    <string name="hero_subtitle">Boliye ya likhiye — alarm, apps, torch, calls, notes, search ya photo sawaal, sab ek jagah.</string>
+    <string name="input_placeholder">Kuch bhi poochhein ya command dein…</string>
+    <string name="listening_label">Sun raha hoon… boliye</string>
+    <string name="listening_hint">Tap to stop</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_voice_input">Voice command</string>
+    <string name="cd_attach_photo">Attach photo</string>
+    <string name="cd_remove_photo">Remove photo</string>
+    <string name="cd_toggle_tts">Toggle voice reply</string>
+    <string name="cd_clear_chat">Start new chat</string>
+    <string name="cd_toggle_theme">Switch theme</string>
+    <string name="cd_speak_reply">Read reply aloud</string>
+    <string name="cd_copy_text">Copy text</string>
+    <string name="cd_share_text">Share text</string>
+    <string name="cd_hero_orb">Saathi AI glowing soundwave emblem</string>
+    <string name="cd_empty_notes">Empty notes notepad illustration</string>
+    <string name="cd_delete_note">Delete note</string>
+    <string name="cd_add_note">Add new note</string>
+
+    <string name="controls_title">Quick Controls</string>
+    <string name="controls_subtitle">One-tap hardware, settings &amp; AI tools</string>
+    <string name="section_device_status">Live Device Pulse</string>
+    <string name="section_hardware">Phone Controls</string>
+    <string name="section_ai_tools">AI Smart Tools</string>
+    <string name="section_installed_apps">Launch Apps</string>
+
+    <string name="notes_title">Memory &amp; Notes</string>
+    <string name="tab_notes">Notes</string>
+    <string name="tab_history">Action Log</string>
+    <string name="empty_notes_title">Abhi koi note nahi hai</string>
+    <string name="empty_notes_body">Saathi ko bolein “Milk lene ka note save karo” ya neeche + button dabayein.</string>
+    <string name="empty_history_title">Abhi koi action log nahi</string>
+    <string name="empty_history_body">Jab aap alarm, app launch, flashlight ya search chalayenge, woh yahan dikhega.</string>
+    <string name="add_note_title">New Note</string>
+    <string name="note_title_hint">Title</string>
+    <string name="note_content_hint">Write your note or task…</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_run_again">Open</string>
+    <string name="action_retry">Retry</string>
+    <string name="permission_mic_needed">Voice commands ke liye Microphone permission chahiye.</string>
+</resources>

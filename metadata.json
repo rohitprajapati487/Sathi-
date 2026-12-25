@@ -1,0 +1,6 @@
+{
+  "name": "Saathi AI",
+  "description": "Smart AI mobile assistant that understands Hindi, Hinglish, and English to open apps, set alarms and timers, dial calls, send messages, toggle flashlight, open settings, search the web, manage notes, and analyze photos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

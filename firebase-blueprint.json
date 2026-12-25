@@ -1,0 +1,93 @@
+{
+  "entities": {
+    "NoteItem": {
+      "title": "NoteItem",
+      "description": "A user-owned note or task created manually or saved by Saathi AI.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this note."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short note title (1-120 characters)."
+        },
+        "content": {
+          "type": "string",
+          "description": "Note body text (1-4000 characters)."
+        },
+        "done": {
+          "type": "boolean",
+          "description": "Whether the note/task is completed."
+        },
+        "category": {
+          "type": "string",
+          "description": "Category label such as Personal or AI Saved (1-40 characters)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "content", "done", "category", "createdAt", "updatedAt"]
+    },
+    "ActionLogItem": {
+      "title": "ActionLogItem",
+      "description": "History entry of a mobile device action executed by Saathi AI.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this action log."
+        },
+        "actionType": {
+          "type": "string",
+          "description": "Wire name of DeviceActionType (1-40 characters)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short label for the executed action (1-120 characters)."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Human-readable action result summary (0-500 characters)."
+        },
+        "statusLabel": {
+          "type": "string",
+          "description": "Compact status chip label (1-60 characters)."
+        },
+        "success": {
+          "type": "boolean",
+          "description": "Whether the action executed successfully."
+        },
+        "actionJson": {
+          "type": "string",
+          "description": "Serialized MobileAction parameters for re-running (0-4000 characters)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Execution timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "actionType", "title", "summary", "statusLabel", "success", "actionJson", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "NoteItem" },
+      "description": "User-scoped cloud-synced notes and quick tasks."
+    },
+    "/users/{userId}/actionLogs/{logId}": {
+      "schema": { "$ref": "ActionLogItem" },
+      "description": "User-scoped log of executed mobile device actions."
+    }
+  }
+}

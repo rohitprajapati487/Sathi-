@@ -1,0 +1,651 @@
+package com.example.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.SaathiAiRepository
+import com.example.data.ActionExecutionResult
+import com.example.data.ActionLogItem
+import com.example.data.AssistantUiState
+import com.example.data.ChatMessage
+import com.example.data.CloudListState
+import com.example.data.DeviceActionType
+import com.example.data.DeviceStatus
+import com.example.data.IncomingMessage
+import com.example.data.IncomingMessageStore
+import com.example.data.InstalledAppInfo
+import com.example.data.MessageReplySettings
+import com.example.data.MobileAction
+import com.example.data.NoteItem
+import com.example.data.SaathiFirestoreRepository
+import com.example.data.SmartToolPrompt
+import com.example.device.DeviceActionExecutor
+import com.example.device.VoiceController
+import com.example.device.VoiceUiState
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.content
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+private const val TAG = "SaathiViewModel"
+private const val PREFS_NAME = "saathi_prefs"
+private const val KEY_DARK_THEME = "dark_theme"
+private const val KEY_TTS_ENABLED = "tts_enabled"
+private const val STOP_TIMEOUT_MS = 5_000L
+
+class SaathiViewModel(
+    private val appContext: Context,
+    private val firestoreRepository: SaathiFirestoreRepository,
+    val currentUserId: String,
+    val userDisplayName: String,
+    val userEmail: String
+) : ViewModel() {
+
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val executor = DeviceActionExecutor(appContext)
+    private val voiceController = VoiceController(appContext)
+    private val aiRepository = SaathiAiRepository()
+
+    private val conversationHistory = mutableListOf<Content>()
+
+    private val _isDarkTheme = MutableStateFlow(prefs.getBoolean(KEY_DARK_THEME, true))
+    val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
+
+    private val _isTtsEnabled = MutableStateFlow(prefs.getBoolean(KEY_TTS_ENABLED, false))
+    val isTtsEnabled: StateFlow<Boolean> = _isTtsEnabled.asStateFlow()
+
+    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+
+    private val _uiState = MutableStateFlow<AssistantUiState>(AssistantUiState.Idle)
+    val uiState: StateFlow<AssistantUiState> = _uiState.asStateFlow()
+
+    private val _inputText = MutableStateFlow("")
+    val inputText: StateFlow<String> = _inputText.asStateFlow()
+
+    private val _attachedImage = MutableStateFlow<Bitmap?>(null)
+    val attachedImage: StateFlow<Bitmap?> = _attachedImage.asStateFlow()
+
+    private val _deviceStatus = MutableStateFlow(executor.readDeviceStatus())
+    val deviceStatus: StateFlow<DeviceStatus> = _deviceStatus.asStateFlow()
+
+    private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
+    val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
+
+    val voiceState: StateFlow<VoiceUiState> = voiceController.voiceState
+
+    val incomingMessages: StateFlow<List<IncomingMessage>> = IncomingMessageStore.messages
+    val isListenerConnected: StateFlow<Boolean> = IncomingMessageStore.isListenerConnected
+
+    private val _isNotificationAccessEnabled = MutableStateFlow(
+        IncomingMessageStore.isNotificationAccessEnabled(appContext)
+    )
+    val isNotificationAccessEnabled: StateFlow<Boolean> = _isNotificationAccessEnabled.asStateFlow()
+
+    private val _replySettings = MutableStateFlow(IncomingMessageStore.loadSettings(appContext))
+    val replySettings: StateFlow<MessageReplySettings> = _replySettings.asStateFlow()
+
+    private val _activePromptMessage = MutableStateFlow<IncomingMessage?>(null)
+    val activePromptMessage: StateFlow<IncomingMessage?> = _activePromptMessage.asStateFlow()
+
+    private val _activeReplyDraft = MutableStateFlow("")
+    val activeReplyDraft: StateFlow<String> = _activeReplyDraft.asStateFlow()
+
+    private val _replySuggestionsMap = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val replySuggestionsMap: StateFlow<Map<String, List<String>>> = _replySuggestionsMap.asStateFlow()
+
+    private val _loadingSuggestionId = MutableStateFlow<String?>(null)
+    val loadingSuggestionId: StateFlow<String?> = _loadingSuggestionId.asStateFlow()
+
+    val notesState: StateFlow<CloudListState<List<NoteItem>>> =
+        firestoreRepository.observeNotes(currentUserId)
+            .map<List<NoteItem>, CloudListState<List<NoteItem>>> { CloudListState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing notes", rootError)
+                emit(CloudListState.Error(rootError.message ?: "Failed to load notes"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = CloudListState.Loading
+            )
+
+    val actionLogsState: StateFlow<CloudListState<List<ActionLogItem>>> =
+        firestoreRepository.observeActionLogs(currentUserId)
+            .map<List<ActionLogItem>, CloudListState<List<ActionLogItem>>> { CloudListState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing action logs", rootError)
+                emit(CloudListState.Error(rootError.message ?: "Failed to load action log"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = CloudListState.Loading
+            )
+
+    private val _toastEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toastEvent = _toastEvent.asSharedFlow()
+
+    val quickSuggestions = listOf(
+        "Subah 7 baje alarm lagao",
+        "Flashlight on karo",
+        "YouTube kholo",
+        "Battery aur storage check karo",
+        "Kal milk lene ka note save karo",
+        "WhatsApp par ek friendly message likho"
+    )
+
+    val smartTools = listOf(
+        SmartToolPrompt(
+            id = "writer",
+            title = "Message Writer",
+            subtitle = "WhatsApp, SMS ya Email draft",
+            prompt = "Ek polite aur professional leave message draft karo boss ke liye WhatsApp par bhejne ke liye."
+        ),
+        SmartToolPrompt(
+            id = "translate",
+            title = "Hinglish Translator",
+            subtitle = "Hindi ↔ English instantly",
+            prompt = "Mujhe Hindi aur English mein translation help chahiye — is sentence ko professional English mein likho: Kal meeting thodi late shuru hogi."
+        ),
+        SmartToolPrompt(
+            id = "planner",
+            title = "Day Planner",
+            subtitle = "Smart aaj ka schedule",
+            prompt = "Mera aaj ka simple productive schedule bana do morning se night tak aur note mein save kar do."
+        ),
+        SmartToolPrompt(
+            id = "study",
+            title = "Study Helper",
+            subtitle = "Kisi bhi topic ko simple samjho",
+            prompt = "AI aur Machine Learning ka difference bahut hi simple Hinglish mein samjhao."
+        )
+    )
+
+    private var lastFailedPrompt: Pair<String, Bitmap?>? = null
+
+    init {
+        refreshDeviceStatus()
+        loadInstalledApps()
+        observeIncomingMessagePrompts()
+    }
+
+    private fun observeIncomingMessagePrompts() {
+        viewModelScope.launch {
+            IncomingMessageStore.latestPromptEvent.collect { msg ->
+                _activePromptMessage.value = msg
+                _activeReplyDraft.value = ""
+
+                val currentSettings = _replySettings.value
+                if (currentSettings.announceEnabled) {
+                    val promptText = IncomingMessageStore.buildPromptAnnouncement(
+                        message = msg,
+                        readBodyAloud = currentSettings.readBodyAloud
+                    )
+                    voiceController.speak(promptText) {
+                        if (currentSettings.autoListenAfterPrompt &&
+                            IncomingMessageStore.isAppInForeground.value &&
+                            msg.canDirectReply &&
+                            _activePromptMessage.value?.id == msg.id
+                        ) {
+                            startVoiceReplyFor(msg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshNotificationAccess() {
+        _isNotificationAccessEnabled.value =
+            IncomingMessageStore.isNotificationAccessEnabled(appContext)
+    }
+
+    fun updateReplySettings(newSettings: MessageReplySettings) {
+        _replySettings.value = newSettings
+        IncomingMessageStore.saveSettings(appContext, newSettings)
+    }
+
+    fun onActiveReplyDraftChanged(text: String) {
+        _activeReplyDraft.value = text
+    }
+
+    fun dismissActivePrompt() {
+        val target = _activePromptMessage.value
+        if (target != null) {
+            IncomingMessageStore.dismissMessage(target.id)
+        }
+        _activePromptMessage.value = null
+        _activeReplyDraft.value = ""
+    }
+
+    fun speakIncomingMessagePrompt(message: IncomingMessage) {
+        val announcement = IncomingMessageStore.buildPromptAnnouncement(
+            message = message,
+            readBodyAloud = _replySettings.value.readBodyAloud
+        )
+        voiceController.speak(announcement)
+    }
+
+    fun startVoiceReplyFor(message: IncomingMessage) {
+        voiceController.stopSpeaking()
+        voiceController.startListening { spoken ->
+            val trimmed = spoken.trim()
+            if (trimmed.isNotEmpty()) {
+                _activeReplyDraft.value = trimmed
+                sendIncomingReply(message.id, trimmed)
+            }
+        }
+    }
+
+    fun sendIncomingReply(messageId: String, replyText: String) {
+        IncomingMessageStore.sendDirectReply(appContext, messageId, replyText)
+            .onSuccess { successMsg ->
+                _toastEvent.tryEmit(successMsg)
+                if (_activePromptMessage.value?.id == messageId) {
+                    _activePromptMessage.value = null
+                    _activeReplyDraft.value = ""
+                }
+                if (_isTtsEnabled.value || _replySettings.value.announceEnabled) {
+                    voiceController.speak(successMsg)
+                }
+                viewModelScope.launch {
+                    firestoreRepository.addActionLog(
+                        actionType = DeviceActionType.SEND_WHATSAPP.wireName,
+                        title = "Message Reply",
+                        summary = successMsg,
+                        statusLabel = "Replied",
+                        success = true,
+                        actionJson = ""
+                    )
+                }
+            }
+            .onFailure { err ->
+                _toastEvent.tryEmit(err.localizedMessage ?: "Reply nahi bhej saka.")
+            }
+    }
+
+    fun requestQuickReplies(message: IncomingMessage) {
+        if (_loadingSuggestionId.value == message.id) return
+        _loadingSuggestionId.value = message.id
+        viewModelScope.launch {
+            try {
+                val suggestions = aiRepository.suggestQuickReplies(
+                    sender = message.sender,
+                    appLabel = message.appLabel,
+                    messageText = message.text
+                )
+                if (suggestions.isNotEmpty()) {
+                    _replySuggestionsMap.value = _replySuggestionsMap.value + (message.id to suggestions)
+                } else {
+                    _toastEvent.tryEmit("Suggestions nahi mil sake — khud type ya bolkar reply karein.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Quick reply suggestion failed", e)
+                _toastEvent.tryEmit("AI suggestions load nahi ho sake.")
+            } finally {
+                if (_loadingSuggestionId.value == message.id) {
+                    _loadingSuggestionId.value = null
+                }
+            }
+        }
+    }
+
+    fun clearIncomingMessages() {
+        IncomingMessageStore.clearAll()
+        _activePromptMessage.value = null
+        _activeReplyDraft.value = ""
+        _replySuggestionsMap.value = emptyMap()
+    }
+
+    fun refreshDeviceStatus() {
+        _deviceStatus.value = executor.readDeviceStatus()
+    }
+
+    private fun loadInstalledApps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _installedApps.value = executor.getTopInstalledApps(limit = 18)
+        }
+    }
+
+    fun toggleTheme() {
+        val next = !_isDarkTheme.value
+        _isDarkTheme.value = next
+        prefs.edit().putBoolean(KEY_DARK_THEME, next).apply()
+    }
+
+    fun toggleTts() {
+        val next = !_isTtsEnabled.value
+        _isTtsEnabled.value = next
+        prefs.edit().putBoolean(KEY_TTS_ENABLED, next).apply()
+        if (!next) {
+            voiceController.stopSpeaking()
+        }
+        _toastEvent.tryEmit(if (next) "Voice reply ON" else "Voice reply OFF")
+    }
+
+    fun showToast(message: String) {
+        if (message.isNotBlank()) {
+            _toastEvent.tryEmit(message)
+        }
+    }
+
+    fun speakMessage(text: String) {
+        voiceController.speak(text)
+    }
+
+    fun onInputChanged(value: String) {
+        _inputText.value = value
+    }
+
+    fun attachImageFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bitmap = decodeScaledBitmap(uri, maxDimension = 1024)
+            if (bitmap != null) {
+                _attachedImage.value = bitmap
+            } else {
+                _toastEvent.tryEmit("Photo load nahi ho saki.")
+            }
+        }
+    }
+
+    fun clearAttachedImage() {
+        _attachedImage.value = null
+    }
+
+    private fun decodeScaledBitmap(uri: Uri, maxDimension: Int): Bitmap? {
+        return runCatching {
+            val resolver = appContext.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sampleSize = 1
+            while (maxSide / sampleSize > maxDimension) {
+                sampleSize *= 2
+            }
+            val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        }.getOrNull()
+    }
+
+    fun startVoiceCommand() {
+        voiceController.stopSpeaking()
+        voiceController.startListening { spoken ->
+            if (spoken.isNotBlank()) {
+                sendMessage(spoken)
+            }
+        }
+    }
+
+    fun stopVoiceCommand() {
+        voiceController.stopListening()
+    }
+
+    fun clearVoiceError() {
+        voiceController.clearError()
+    }
+
+    fun clearChat() {
+        voiceController.stopSpeaking()
+        conversationHistory.clear()
+        _messages.value = emptyList()
+        _uiState.value = AssistantUiState.Idle
+        _attachedImage.value = null
+        lastFailedPrompt = null
+    }
+
+    fun retryLastMessage() {
+        val failed = lastFailedPrompt ?: return
+        sendMessage(failed.first, failed.second, isRetry = true)
+    }
+
+    fun sendMessage(
+        overrideText: String? = null,
+        overrideImage: Bitmap? = null,
+        isRetry: Boolean = false
+    ) {
+        val textToSend = (overrideText ?: _inputText.value).trim()
+        val imageToSend = overrideImage ?: if (overrideText == null) _attachedImage.value else null
+
+        if (textToSend.isEmpty() && imageToSend == null) return
+        if (_uiState.value is AssistantUiState.Thinking) return
+
+        voiceController.stopSpeaking()
+
+        if (!isRetry) {
+            _inputText.value = ""
+            if (overrideText == null) _attachedImage.value = null
+            val userMessage = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = true,
+                text = textToSend.ifEmpty { "Photo analyze karo" },
+                attachedImage = imageToSend
+            )
+            _messages.value = _messages.value + userMessage
+        }
+
+        lastFailedPrompt = textToSend to imageToSend
+        _uiState.value = AssistantUiState.Thinking
+
+        viewModelScope.launch {
+            try {
+                val status = executor.readDeviceStatus()
+                _deviceStatus.value = status
+
+                val response = aiRepository.askSaathi(
+                    userText = textToSend,
+                    attachedBitmap = imageToSend,
+                    history = conversationHistory.toList(),
+                    deviceStatus = status
+                )
+
+                val execResult = response.action?.let { action ->
+                    executeAndLogAction(action)
+                }
+
+                val assistantMessage = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = response.reply,
+                    action = response.action,
+                    actionResult = execResult,
+                    followUps = response.followUps
+                )
+
+                _messages.value = _messages.value + assistantMessage
+                _uiState.value = AssistantUiState.Idle
+                lastFailedPrompt = null
+
+                if (imageToSend == null && textToSend.isNotBlank()) {
+                    conversationHistory.add(content("user") { text(textToSend) })
+                    conversationHistory.add(content("model") { text(response.reply) })
+                    if (conversationHistory.size > 16) {
+                        repeat(2) { conversationHistory.removeAt(0) }
+                    }
+                }
+
+                if (_isTtsEnabled.value) {
+                    voiceController.speak(response.reply)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI request timed out", e)
+                val msg = "Response timeout ho gaya. Please retry karein."
+                _uiState.value = AssistantUiState.Error(msg)
+                appendErrorBubble(msg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI request failed", e)
+                val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "AI connect nahi ho saka. Internet aur try again check karein."
+                _uiState.value = AssistantUiState.Error(msg)
+                appendErrorBubble(msg)
+            }
+        }
+    }
+
+    private fun appendErrorBubble(message: String) {
+        _messages.value = _messages.value + ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = false,
+            text = message,
+            isError = true
+        )
+    }
+
+    private fun executeAndLogAction(action: MobileAction): ActionExecutionResult {
+        val result = executor.executeAction(action) { title, content ->
+            addNote(title = title, content = content, category = "AI Saved")
+        }
+        refreshDeviceStatus()
+        viewModelScope.launch {
+            val res = firestoreRepository.addActionLog(
+                actionType = action.type.wireName,
+                title = action.title,
+                summary = result.feedbackMessage.ifBlank { action.summary },
+                statusLabel = result.statusLabel,
+                success = result.success,
+                actionJson = action.toJsonString()
+            )
+            res.onFailure {
+                Log.w(TAG, "Could not sync action log to Firestore", it)
+            }
+        }
+        return result
+    }
+
+    fun rerunAction(action: MobileAction) {
+        val result = executeAndLogAction(action)
+        _toastEvent.tryEmit(result.feedbackMessage.ifBlank { result.statusLabel })
+    }
+
+    fun rerunActionFromLog(log: ActionLogItem) {
+        val action = MobileAction.fromJsonString(log.actionJson)
+        if (action != null) {
+            rerunAction(action)
+        } else {
+            _toastEvent.tryEmit("Is action ko dubara run nahi kiya ja saka.")
+        }
+    }
+
+    fun toggleFlashlightQuick() {
+        val result = executor.toggleFlashlight()
+        refreshDeviceStatus()
+        _toastEvent.tryEmit(result.feedbackMessage)
+        viewModelScope.launch {
+            firestoreRepository.addActionLog(
+                actionType = DeviceActionType.TOGGLE_FLASHLIGHT.wireName,
+                title = result.statusLabel,
+                summary = result.feedbackMessage,
+                statusLabel = result.statusLabel,
+                success = result.success,
+                actionJson = MobileAction(
+                    type = DeviceActionType.TOGGLE_FLASHLIGHT,
+                    title = result.statusLabel,
+                    summary = result.feedbackMessage,
+                    torchOn = result.torchStateAfter
+                ).toJsonString()
+            )
+        }
+    }
+
+    fun adjustVolumeQuick(direction: String) {
+        val result = executor.adjustVolume(direction)
+        refreshDeviceStatus()
+        _toastEvent.tryEmit(result.feedbackMessage)
+    }
+
+    fun openSettingsQuick(target: String, label: String) {
+        val result = executor.openSettings(target)
+        _toastEvent.tryEmit(if (result.success) "$label opened" else result.feedbackMessage)
+    }
+
+    fun openCameraQuick() {
+        val result = executor.openCamera()
+        _toastEvent.tryEmit(result.feedbackMessage)
+    }
+
+    fun launchInstalledApp(app: InstalledAppInfo) {
+        val result = executor.launchPackage(app.packageName, app.label)
+        _toastEvent.tryEmit(result.feedbackMessage)
+    }
+
+    fun copyToClipboard(text: String) {
+        val result = executor.copyText(text)
+        _toastEvent.tryEmit(result.feedbackMessage)
+    }
+
+    fun shareText(text: String) {
+        val result = executor.shareText(text)
+        if (!result.success) _toastEvent.tryEmit(result.feedbackMessage)
+    }
+
+    fun addNote(title: String, content: String, category: String = "Personal") {
+        val safeContent = content.trim()
+        if (safeContent.isEmpty()) return
+        viewModelScope.launch {
+            firestoreRepository.addNote(title = title, content = safeContent, category = category)
+                .onSuccess { _toastEvent.tryEmit("Note saved to cloud") }
+                .onFailure { _toastEvent.tryEmit(it.localizedMessage ?: "Note save nahi ho saka.") }
+        }
+    }
+
+    fun toggleNoteDone(note: NoteItem) {
+        viewModelScope.launch {
+            firestoreRepository.toggleNoteDone(note)
+                .onFailure { _toastEvent.tryEmit(it.localizedMessage ?: "Update failed.") }
+        }
+    }
+
+    fun deleteNote(note: NoteItem) {
+        viewModelScope.launch {
+            firestoreRepository.deleteNote(note.id)
+                .onSuccess { _toastEvent.tryEmit("Note deleted") }
+                .onFailure { _toastEvent.tryEmit(it.localizedMessage ?: "Delete failed.") }
+        }
+    }
+
+    fun clearActionHistory() {
+        val currentIds = (actionLogsState.value as? CloudListState.Success)?.data?.map { it.id }.orEmpty()
+        if (currentIds.isEmpty()) return
+        viewModelScope.launch {
+            firestoreRepository.clearActionLogs(currentIds)
+                .onSuccess { _toastEvent.tryEmit("Action log cleared") }
+                .onFailure { _toastEvent.tryEmit(it.localizedMessage ?: "Clear failed.") }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceController.release()
+    }
+}
