@@ -134,4 +134,51 @@ class CoreLogicTest {
         assertTrue(findings.any { it.category == "Mobile" && "Viewport" in it.title })
         assertTrue(findings.any { it.category == "Accessibility" && "alt text" in it.title })
     }
+
+    @Test
+    fun appLanguageMapsValidCodesAndFallsBackToAuto() {
+        assertEquals(AppLanguage.HINDI, AppLanguage.fromCode("hi"))
+        assertEquals(AppLanguage.HINGLISH, AppLanguage.fromCode("HINGLISH"))
+        assertEquals(AppLanguage.MARATHI, AppLanguage.fromCode("mr"))
+        assertEquals(AppLanguage.AUTO, AppLanguage.fromCode("unknown"))
+        assertEquals(AppLanguage.AUTO, AppLanguage.fromCode(null))
+        assertEquals("hi-IN", AppLanguage.HINDI.speechLocale)
+    }
+
+    @Test
+    fun markAndCheckShouldAnnouncePreventsRepeatedVoicePrompts() {
+        val first = message("m1", "Kahan ho?", 100_000L)
+        val repostSameText = message("m2", "Kahan ho?", 145_000L)
+        val sameIdAgain = message("m1", "Kahan ho?", 900_000L)
+        val muchLaterSameText = message("m3", "Kahan ho?", 500_000L)
+
+        assertTrue(IncomingMessageStore.markAndCheckShouldAnnounce(first))
+        assertFalse(IncomingMessageStore.markAndCheckShouldAnnounce(repostSameText))
+        assertFalse(IncomingMessageStore.markAndCheckShouldAnnounce(sameIdAgain))
+        assertTrue(IncomingMessageStore.markAndCheckShouldAnnounce(muchLaterSameText))
+    }
+
+    @Test
+    fun parseReplyConfirmationHandlesYesNoInlineAndUnclear() {
+        assertEquals(ReplyConfirmation.No, IncomingMessageStore.parseReplyConfirmation("no"))
+        assertEquals(ReplyConfirmation.No, IncomingMessageStore.parseReplyConfirmation("nahi"))
+        assertEquals(ReplyConfirmation.No, IncomingMessageStore.parseReplyConfirmation("Rehne do"))
+        assertEquals(ReplyConfirmation.No, IncomingMessageStore.parseReplyConfirmation("नहीं"))
+        assertEquals(ReplyConfirmation.No, IncomingMessageStore.parseReplyConfirmation("skip"))
+
+        assertEquals(ReplyConfirmation.Yes(""), IncomingMessageStore.parseReplyConfirmation("yes"))
+        assertEquals(ReplyConfirmation.Yes(""), IncomingMessageStore.parseReplyConfirmation("Haan ji"))
+        assertEquals(ReplyConfirmation.Yes(""), IncomingMessageStore.parseReplyConfirmation("हाँ"))
+        assertEquals(
+            ReplyConfirmation.Yes("main aa raha hoon"),
+            IncomingMessageStore.parseReplyConfirmation("yes main aa raha hoon")
+        )
+        assertEquals(
+            ReplyConfirmation.Yes("5 minute me"),
+            IncomingMessageStore.parseReplyConfirmation("haan, 5 minute me")
+        )
+
+        assertEquals(ReplyConfirmation.Unclear, IncomingMessageStore.parseReplyConfirmation("hmm maybe"))
+        assertEquals(ReplyConfirmation.Unclear, IncomingMessageStore.parseReplyConfirmation("   "))
+    }
 }

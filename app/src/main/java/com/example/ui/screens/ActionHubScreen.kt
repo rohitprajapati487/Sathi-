@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -77,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.example.R
+import com.example.data.AppLanguage
 import com.example.data.DeviceStatus
 import com.example.data.InstalledAppInfo
 import com.example.data.SmartToolPrompt
@@ -102,6 +105,8 @@ fun ActionHubScreen(
     smartTools: List<SmartToolPrompt>,
     wakeWordState: WakeWordState,
     wakeWordSettings: WakeWordSettings,
+    selectedLanguage: AppLanguage,
+    onSelectLanguage: (AppLanguage) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeName: (String) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -222,6 +227,13 @@ fun ActionHubScreen(
                 onToggleWakeWord = onToggleWakeWord,
                 onSaveWakeName = onSaveWakeName,
                 onShowMessage = onShowMessage
+            )
+        }
+
+        item(key = "language_picker_card") {
+            LanguagePickerCard(
+                selectedLanguage = selectedLanguage,
+                onSelectLanguage = onSelectLanguage
             )
         }
 
@@ -727,6 +739,71 @@ private fun WakeWordControlCard(
                     modifier = Modifier.testTag("save_wake_name_button")
                 ) {
                     Text(stringResource(R.string.action_save))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguagePickerCard(
+    selectedLanguage: AppLanguage,
+    onSelectLanguage: (AppLanguage) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Language,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.language_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${selectedLanguage.displayName} • ${stringResource(R.string.language_subtitle)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(end = 4.dp)
+            ) {
+                items(AppLanguage.entries, key = { it.code }) { lang ->
+                    FilterChip(
+                        selected = lang == selectedLanguage,
+                        onClick = { onSelectLanguage(lang) },
+                        label = { Text(lang.shortLabel) },
+                        modifier = Modifier.testTag("lang_chip_${lang.code}")
+                    )
                 }
             }
         }

@@ -12,6 +12,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.example.data.AppLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -91,11 +92,12 @@ class VoiceController(private val context: Context) {
     }
 
     fun startListening(
+        language: AppLanguage = AppLanguage.AUTO,
         onEnded: () -> Unit = {},
         onFinalResult: (String) -> Unit
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { startListening(onEnded, onFinalResult) }
+            mainHandler.post { startListening(language, onEnded, onFinalResult) }
             return
         }
 
@@ -194,7 +196,8 @@ class VoiceController(private val context: Context) {
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechLocale)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechLocale)
                 putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -276,7 +279,11 @@ class VoiceController(private val context: Context) {
         _voiceState.value = _voiceState.value.copy(errorMessage = null)
     }
 
-    fun speak(text: String, onDone: (() -> Unit)? = null) {
+    fun speak(
+        text: String,
+        language: AppLanguage = AppLanguage.AUTO,
+        onDone: (() -> Unit)? = null
+    ) {
         if (!isTtsReady || text.isBlank()) {
             onDone?.invoke()
             return
@@ -285,11 +292,15 @@ class VoiceController(private val context: Context) {
             val utteranceId = "saathi_tts_${System.nanoTime()}"
             activeUtteranceId = utteranceId
             pendingOnDone = onDone
-            val containsDevanagari = text.any { it in '\u0900'..'\u097F' }
-            val desiredLocale = if (containsDevanagari) {
-                Locale.Builder().setLanguage("hi").setRegion("IN").build()
+            val desiredLocale = if (language == AppLanguage.AUTO) {
+                val containsDevanagari = text.any { it in '\u0900'..'\u097F' }
+                if (containsDevanagari) {
+                    Locale.Builder().setLanguage("hi").setRegion("IN").build()
+                } else {
+                    Locale.Builder().setLanguage("en").setRegion("IN").build()
+                }
             } else {
-                Locale.Builder().setLanguage("en").setRegion("IN").build()
+                Locale.Builder().setLanguage(language.ttsLanguage).setRegion(language.ttsRegion).build()
             }
             val result = tts?.setLanguage(desiredLocale)
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {

@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubble
@@ -281,6 +285,7 @@ fun SaathiApp(
     val wakeWordState by viewModel.wakeWordState.collectAsStateWithLifecycle()
     val wakeWordSettings by viewModel.wakeWordSettings.collectAsStateWithLifecycle()
     val auditUiState by viewModel.auditUiState.collectAsStateWithLifecycle()
+    val selectedLanguage by viewModel.selectedLanguage.collectAsStateWithLifecycle()
 
     val unreadMsgCount = remember(incomingMessages) {
         incomingMessages.count { !it.isReplied && !it.isDismissed }
@@ -489,6 +494,8 @@ fun SaathiApp(
                                 smartTools = viewModel.smartTools,
                                 wakeWordState = wakeWordState,
                                 wakeWordSettings = wakeWordSettings,
+                                selectedLanguage = selectedLanguage,
+                                onSelectLanguage = viewModel::setLanguage,
                                 onToggleWakeWord = viewModel::setWakeWordEnabled,
                                 onSaveWakeName = viewModel::saveWakeName,
                                 onShowMessage = viewModel::showToast,
@@ -545,6 +552,24 @@ fun SaathiApp(
                             "Aapke notes aur action logs Google Cloud mein safely synced hain."
                         }
                     )
+                    Text(
+                        text = "Language: ${selectedLanguage.displayName}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(end = 4.dp)
+                    ) {
+                        items(com.example.data.AppLanguage.entries, key = { it.code }) { lang ->
+                            FilterChip(
+                                selected = lang == selectedLanguage,
+                                onClick = { viewModel.setLanguage(lang) },
+                                label = { Text(lang.shortLabel) },
+                                modifier = Modifier.testTag("dialog_lang_chip_${lang.code}")
+                            )
+                        }
+                    }
                     if (BuildConfig.DEBUG) {
                         Button(
                             onClick = {

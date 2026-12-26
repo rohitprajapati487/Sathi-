@@ -50,6 +50,8 @@
     <string name="wake_word_title">Naam se Bulao (Wake Word)</string>
     <string name="wake_word_subtitle">Naam lete hi Saathi bolega “Haan ji, boliye kya karna hai?”</string>
     <string name="wake_name_label">Assistant ka Naam</string>
+    <string name="language_title">Language (Bhasha)</string>
+    <string name="language_subtitle">AI replies, voice input aur bolne ki language</string>
     <string name="wake_word_permission_needed">Wake Word sunne ke liye Microphone permission zaroori hai.</string>
     <string name="listening_label">Sun raha hoon… boliye</string>
     <string name="listening_hint">Tap to stop</string>

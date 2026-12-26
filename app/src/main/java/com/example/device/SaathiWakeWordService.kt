@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -25,7 +26,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.AppLanguage
 import com.example.data.IncomingMessageStore
+import com.example.data.LanguageStore
 import com.example.data.WakeWordPhase
 import com.example.data.WakeWordStore
 import java.lang.ref.WeakReference
@@ -106,6 +109,9 @@ class SaathiWakeWordService : Service() {
     private var restartRunnable: Runnable? = null
     private var consecutiveErrors = 0
     private var lastNotificationText: String? = null
+    private var audioManager: AudioManager? = null
+    private val mutedStreams = mutableSetOf<Int>()
+    private var unmuteRunnable: Runnable? = null
 
     private enum class ListenMode {
         WAKE_WORD,
@@ -117,6 +123,7 @@ class SaathiWakeWordService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeRef = WeakReference(this)
+        audioManager = getSystemService(AudioManager::class.java)
         createNotificationChannels()
         initTts()
     }
@@ -133,6 +140,7 @@ class SaathiWakeWordService : Service() {
         activeUtteranceId = null
         runCatching { tts?.stop() }
         destroyRecognizer()
+        restoreMutedStreams()
         val name = WakeWordStore.loadSettings(this).wakeName
         WakeWordStore.updateState(WakeWordPhase.PAUSED, wakeName = name)
         updateForegroundNotification("Paused — mic free hone ka intezaar")
@@ -283,12 +291,57 @@ class SaathiWakeWordService : Service() {
     private fun nextBackoffDelayMs(baseMs: Long): Long {
         consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
         return when (consecutiveErrors) {
-            1 -> baseMs
-            2 -> maxOf(baseMs, 1_600L)
-            3 -> 2_600L
-            4 -> 3_800L
-            else -> 5_000L
+            1 -> maxOf(baseMs, 1_800L)
+            2 -> maxOf(baseMs, 2_400L)
+            3 -> 3_400L
+            4 -> 4_600L
+            else -> 6_000L
         }
+    }
+
+    private fun muteBeepStreamsTemporarily(durationMs: Long) {
+        if (mode != ListenMode.WAKE_WORD) return
+        val am = audioManager ?: return
+        cancelUnmute()
+        val candidateStreams = buildList {
+            add(AudioManager.STREAM_SYSTEM)
+            add(AudioManager.STREAM_NOTIFICATION)
+            val musicActive = runCatching { am.isMusicActive }.getOrDefault(false)
+            if (!musicActive) {
+                add(AudioManager.STREAM_MUSIC)
+            }
+        }
+        for (stream in candidateStreams) {
+            runCatching {
+                val alreadyMuted = am.isStreamMute(stream)
+                if (!alreadyMuted && mutedStreams.add(stream)) {
+                    am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+                }
+            }
+        }
+        if (mutedStreams.isNotEmpty()) {
+            val runnable = Runnable { restoreMutedStreams() }
+            unmuteRunnable = runnable
+            mainHandler.postDelayed(runnable, durationMs)
+        }
+    }
+
+    private fun restoreMutedStreams() {
+        cancelUnmute()
+        val am = audioManager ?: return
+        if (mutedStreams.isEmpty()) return
+        val toRestore = mutedStreams.toList()
+        mutedStreams.clear()
+        for (stream in toRestore) {
+            runCatching {
+                am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
+            }
+        }
+    }
+
+    private fun cancelUnmute() {
+        unmuteRunnable?.let { mainHandler.removeCallbacks(it) }
+        unmuteRunnable = null
     }
 
     private fun launchRecognizer() {
@@ -302,7 +355,11 @@ class SaathiWakeWordService : Service() {
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+                override fun onEndOfSpeech() {
+                    if (mode == ListenMode.WAKE_WORD) {
+                        muteBeepStreamsTemporarily(durationMs = 450L)
+                    }
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onPartialResults(partialResults: Bundle?) {}
 
@@ -320,14 +377,14 @@ class SaathiWakeWordService : Service() {
                         if (match != null) {
                             onWakeWordDetected(match.commandAfter)
                         } else {
-                            // Calm delay to avoid thrashing SpeechRecognizer on busy phones
-                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = 900L)
+                            // Calm delay to avoid thrashing SpeechRecognizer or triggering chimes rapidly
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = 1_500L)
                         }
                     } else {
                         if (text.isNotBlank()) {
                             handleCapturedCommand(text)
                         } else {
-                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = 900L)
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = 1_500L)
                         }
                     }
                 }
@@ -349,23 +406,25 @@ class SaathiWakeWordService : Service() {
                         }
                         SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT -> {
                             destroyRecognizer()
-                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_000L))
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_200L))
                         }
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_500L))
+                            startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_800L))
                         }
                         else -> {
                             // No match / speech timeout — back off gently instead of tight loop
-                            val delay = nextBackoffDelayMs(1_100L)
+                            val delay = nextBackoffDelayMs(1_800L)
                             startListeningLoop(ListenMode.WAKE_WORD, delayMs = delay)
                         }
                     }
                 }
             })
 
+            val selectedLang = LanguageStore.load(this)
             val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, selectedLang.speechLocale)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, selectedLang.speechLocale)
                 putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -374,9 +433,15 @@ class SaathiWakeWordService : Service() {
                     if (mode == ListenMode.COMMAND) 2_200L else 1_600L
                 )
             }
+            if (mode == ListenMode.WAKE_WORD) {
+                muteBeepStreamsTemporarily(durationMs = 600L)
+            } else {
+                restoreMutedStreams()
+            }
             recognizer.startListening(recIntent)
         }.onFailure { err ->
             Log.e(TAG, "Failed to start wake recognizer", err)
+            restoreMutedStreams()
             destroyRecognizer()
             startListeningLoop(ListenMode.WAKE_WORD, delayMs = nextBackoffDelayMs(2_500L))
         }
@@ -385,6 +450,7 @@ class SaathiWakeWordService : Service() {
     private fun onWakeWordDetected(commandAfter: String) {
         cancelScheduledRestart()
         cancelGreetingTimeout()
+        restoreMutedStreams()
         consecutiveErrors = 0
         runCatching { speechRecognizer?.cancel() }
         val settings = WakeWordStore.loadSettings(this)
@@ -410,6 +476,7 @@ class SaathiWakeWordService : Service() {
     }
 
     private fun speakPromptThenListen(greeting: String) {
+        restoreMutedStreams()
         if (!isTtsReady) {
             startListeningLoop(ListenMode.COMMAND, delayMs = 250L)
             return
@@ -417,13 +484,21 @@ class SaathiWakeWordService : Service() {
         runCatching {
             val utteranceId = "saathi_wake_${System.nanoTime()}"
             activeUtteranceId = utteranceId
-            val containsDevanagari = greeting.any { it in '\u0900'..'\u097F' }
-            val desiredLocale = if (containsDevanagari) {
-                Locale.Builder().setLanguage("hi").setRegion("IN").build()
+            val selectedLang = LanguageStore.load(this)
+            val desiredLocale = if (selectedLang == AppLanguage.AUTO) {
+                val containsDevanagari = greeting.any { it in '\u0900'..'\u097F' }
+                if (containsDevanagari) {
+                    Locale.Builder().setLanguage("hi").setRegion("IN").build()
+                } else {
+                    Locale.Builder().setLanguage("en").setRegion("IN").build()
+                }
             } else {
-                Locale.Builder().setLanguage("en").setRegion("IN").build()
+                Locale.Builder().setLanguage(selectedLang.ttsLanguage).setRegion(selectedLang.ttsRegion).build()
             }
-            tts?.setLanguage(desiredLocale)
+            val langRes = tts?.setLanguage(desiredLocale)
+            if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.language = Locale.getDefault()
+            }
             tts?.speak(greeting, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
 
             // Safety fallback in case TTS never invokes onDone on certain OEM engines
@@ -571,6 +646,7 @@ class SaathiWakeWordService : Service() {
         cancelGreetingTimeout()
         activeUtteranceId = null
         destroyRecognizer()
+        restoreMutedStreams()
         runCatching {
             tts?.stop()
             tts?.shutdown()
@@ -589,6 +665,7 @@ class SaathiWakeWordService : Service() {
             cancelGreetingTimeout()
             activeUtteranceId = null
             destroyRecognizer()
+            restoreMutedStreams()
             runCatching {
                 tts?.stop()
                 tts?.shutdown()

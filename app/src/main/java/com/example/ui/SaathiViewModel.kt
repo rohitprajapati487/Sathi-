@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.SaathiAiRepository
 import com.example.data.ActionExecutionResult
 import com.example.data.ActionLogItem
+import com.example.data.AppLanguage
 import com.example.data.AssistantUiState
 import com.example.data.ChatMessage
 import com.example.data.CloudListState
@@ -20,9 +21,11 @@ import com.example.data.DeviceStatus
 import com.example.data.IncomingMessage
 import com.example.data.IncomingMessageStore
 import com.example.data.InstalledAppInfo
+import com.example.data.LanguageStore
 import com.example.data.MessageReplySettings
 import com.example.data.MobileAction
 import com.example.data.NoteItem
+import com.example.data.ReplyConfirmation
 import com.example.data.SaathiFirestoreRepository
 import com.example.data.SmartToolPrompt
 import com.example.data.WakeWordPhase
@@ -53,6 +56,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "SaathiViewModel"
 private const val PREFS_NAME = "saathi_prefs"
@@ -136,6 +140,9 @@ class SaathiViewModel(
 
     private val _auditUiState = MutableStateFlow<WebsiteAuditUiState>(WebsiteAuditUiState.Idle)
     val auditUiState: StateFlow<WebsiteAuditUiState> = _auditUiState.asStateFlow()
+
+    private val _selectedLanguage = MutableStateFlow(LanguageStore.load(appContext))
+    val selectedLanguage: StateFlow<AppLanguage> = _selectedLanguage.asStateFlow()
 
     val notesState: StateFlow<CloudListState<List<NoteItem>>> =
         firestoreRepository.observeNotes(currentUserId)
@@ -293,6 +300,10 @@ class SaathiViewModel(
     private fun observeIncomingMessagePrompts() {
         viewModelScope.launch {
             IncomingMessageStore.latestPromptEvent.collect { msg ->
+                // Guard against Android notification re-posts repeating the same announcement
+                if (!IncomingMessageStore.markAndCheckShouldAnnounce(msg)) {
+                    return@collect
+                }
                 _activePromptMessage.value = msg
                 _activeReplyDraft.value = ""
 
@@ -302,13 +313,13 @@ class SaathiViewModel(
                         message = msg,
                         readBodyAloud = currentSettings.readBodyAloud
                     )
-                    voiceController.speak(promptText) {
+                    voiceController.speak(promptText, language = _selectedLanguage.value) {
                         if (currentSettings.autoListenAfterPrompt &&
                             IncomingMessageStore.isAppInForeground.value &&
                             msg.canDirectReply &&
                             _activePromptMessage.value?.id == msg.id
                         ) {
-                            startVoiceReplyFor(msg)
+                            startYesNoReplyFlow(msg)
                         }
                     }
                 }
@@ -344,17 +355,105 @@ class SaathiViewModel(
             message = message,
             readBodyAloud = _replySettings.value.readBodyAloud
         )
-        voiceController.speak(announcement)
+        voiceController.speak(announcement, language = _selectedLanguage.value)
     }
 
-    fun startVoiceReplyFor(message: IncomingMessage) {
+    private fun pauseWakeWordAndRun(block: () -> Unit) {
         val wakeWasActive = wakeWordState.value.phase == WakeWordPhase.LISTENING_FOR_NAME ||
             wakeWordState.value.phase == WakeWordPhase.LISTENING_COMMAND ||
             wakeWordState.value.phase == WakeWordPhase.GREETING
         SaathiWakeWordService.pause(appContext)
         voiceController.stopSpeaking()
-        val launch = {
+        if (wakeWasActive) {
+            mainHandler.postDelayed(block, 160L)
+        } else {
+            block()
+        }
+    }
+
+    private fun startYesNoReplyFlow(message: IncomingMessage) {
+        if (_activePromptMessage.value?.id != message.id || !message.canDirectReply) return
+        pauseWakeWordAndRun {
+            if (_activePromptMessage.value?.id != message.id) {
+                SaathiWakeWordService.resume(appContext)
+                return@pauseWakeWordAndRun
+            }
+            var chainingToReply = false
+            // Delay wake-word resume briefly so onFinalResult (which runs right after onEnded)
+            // can cancel the resume when transitioning from "Yes" -> "What should I reply?".
+            val pendingResume = Runnable {
+                if (!chainingToReply) {
+                    SaathiWakeWordService.resume(appContext)
+                }
+            }
             voiceController.startListening(
+                language = _selectedLanguage.value,
+                onEnded = {
+                    mainHandler.removeCallbacks(pendingResume)
+                    mainHandler.postDelayed(pendingResume, 220L)
+                }
+            ) { spoken ->
+                when (val decision = IncomingMessageStore.parseReplyConfirmation(spoken)) {
+                    is ReplyConfirmation.No -> {
+                        chainingToReply = true
+                        mainHandler.removeCallbacks(pendingResume)
+                        dismissActivePrompt()
+                        _toastEvent.tryEmit("Reply cancel kar diya.")
+                        val resumed = AtomicBoolean(false)
+                        val resumeOnce = {
+                            if (resumed.compareAndSet(false, true)) {
+                                SaathiWakeWordService.resume(appContext)
+                            }
+                        }
+                        val fallback = Runnable { resumeOnce() }
+                        mainHandler.postDelayed(fallback, 2_500L)
+                        voiceController.speak("Theek hai.", language = _selectedLanguage.value) {
+                            mainHandler.removeCallbacks(fallback)
+                            resumeOnce()
+                        }
+                    }
+                    is ReplyConfirmation.Yes -> {
+                        chainingToReply = true
+                        mainHandler.removeCallbacks(pendingResume)
+                        if (decision.inlineReply.isNotBlank()) {
+                            _activeReplyDraft.value = decision.inlineReply
+                            sendIncomingReply(message.id, decision.inlineReply)
+                            SaathiWakeWordService.resume(appContext)
+                        } else {
+                            val proceeded = AtomicBoolean(false)
+                            val proceedOnce = {
+                                if (proceeded.compareAndSet(false, true)) {
+                                    if (_activePromptMessage.value?.id == message.id) {
+                                        startVoiceReplyFor(message)
+                                    } else {
+                                        SaathiWakeWordService.resume(appContext)
+                                    }
+                                }
+                            }
+                            val fallback = Runnable { proceedOnce() }
+                            mainHandler.postDelayed(fallback, 4_000L)
+                            voiceController.speak(
+                                "Kya reply bhejna hai? Boliye.",
+                                language = _selectedLanguage.value
+                            ) {
+                                mainHandler.removeCallbacks(fallback)
+                                proceedOnce()
+                            }
+                        }
+                    }
+                    ReplyConfirmation.Unclear -> {
+                        // Stop quietly without repeating; user can reply or dismiss from the card
+                        _toastEvent.tryEmit("Samajh nahi aaya — card se reply ya cancel karein.")
+                    }
+                }
+            }
+        }
+    }
+
+    fun startVoiceReplyFor(message: IncomingMessage) {
+        pauseWakeWordAndRun {
+            voiceController.startListening(
+                language = _selectedLanguage.value,
                 onEnded = { SaathiWakeWordService.resume(appContext) }
             ) { spoken ->
                 val trimmed = spoken.trim()
@@ -363,11 +462,6 @@ class SaathiViewModel(
                     sendIncomingReply(message.id, trimmed)
                 }
             }
-        }
-        if (wakeWasActive) {
-            mainHandler.postDelayed(launch, 160L)
-        } else {
-            launch()
         }
     }
 
@@ -380,7 +474,7 @@ class SaathiViewModel(
                     _activeReplyDraft.value = ""
                 }
                 if (_isTtsEnabled.value || _replySettings.value.announceEnabled) {
-                    voiceController.speak(successMsg)
+                    voiceController.speak(successMsg, language = _selectedLanguage.value)
                 }
                 viewModelScope.launch {
                     firestoreRepository.addActionLog(
@@ -416,7 +510,8 @@ class SaathiViewModel(
                 val suggestions = aiRepository.suggestQuickReplies(
                     sender = message.sender,
                     appLabel = message.appLabel,
-                    messageText = message.text
+                    messageText = message.text,
+                    language = _selectedLanguage.value
                 )
                 if (suggestions.isNotEmpty()) {
                     _replySuggestionsMap.value = _replySuggestionsMap.value + (message.id to suggestions)
@@ -500,6 +595,12 @@ class SaathiViewModel(
         }
     }
 
+    fun setLanguage(language: AppLanguage) {
+        _selectedLanguage.value = language
+        LanguageStore.save(appContext, language)
+        _toastEvent.tryEmit("Language: ${language.displayName}")
+    }
+
     fun askAiToAnalyzeAudit(report: WebsiteAuditReport) {
         if (_uiState.value is AssistantUiState.Thinking) return
         val userLabel = "Website audit & bug fix: ${report.finalUrl} (Score ${report.score}/100)"
@@ -511,7 +612,7 @@ class SaathiViewModel(
         _uiState.value = AssistantUiState.Thinking
         viewModelScope.launch {
             try {
-                val response = aiRepository.analyzeWebsiteAudit(report)
+                val response = aiRepository.analyzeWebsiteAudit(report, language = _selectedLanguage.value)
                 _messages.value = _messages.value + ChatMessage(
                     id = UUID.randomUUID().toString(),
                     isUser = false,
@@ -521,7 +622,7 @@ class SaathiViewModel(
                     codeLanguage = response.codeLanguage
                 )
                 _uiState.value = AssistantUiState.Idle
-                if (_isTtsEnabled.value) voiceController.speak(response.reply)
+                if (_isTtsEnabled.value) voiceController.speak(response.reply, language = _selectedLanguage.value)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -540,7 +641,7 @@ class SaathiViewModel(
     }
 
     fun speakMessage(text: String) {
-        voiceController.speak(text)
+        voiceController.speak(text, language = _selectedLanguage.value)
     }
 
     fun onInputChanged(value: String) {
@@ -585,6 +686,7 @@ class SaathiViewModel(
         voiceController.stopSpeaking()
         val launch = {
             voiceController.startListening(
+                language = _selectedLanguage.value,
                 onEnded = { SaathiWakeWordService.resume(appContext) }
             ) { spoken ->
                 if (spoken.isNotBlank()) {
@@ -668,14 +770,15 @@ class SaathiViewModel(
                         )
                     }
                     _auditUiState.value = WebsiteAuditUiState.Success(report)
-                    aiRepository.analyzeWebsiteAudit(report)
+                    aiRepository.analyzeWebsiteAudit(report, language = _selectedLanguage.value)
                 } else {
                     aiRepository.askSaathi(
                         userText = textToSend,
                         attachedBitmap = imageToSend,
                         history = conversationHistory.toList(),
                         deviceStatus = status,
-                        codingMode = _isCodingMode.value
+                        codingMode = _isCodingMode.value,
+                        language = _selectedLanguage.value
                     )
                 }
 
@@ -707,7 +810,7 @@ class SaathiViewModel(
                 }
 
                 if (_isTtsEnabled.value) {
-                    voiceController.speak(response.reply)
+                    voiceController.speak(response.reply, language = _selectedLanguage.value)
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI request timed out", e)
