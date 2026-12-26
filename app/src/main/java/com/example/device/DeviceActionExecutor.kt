@@ -13,6 +13,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -216,12 +217,24 @@ class DeviceActionExecutor(private val context: Context) {
         }
     }
 
-    fun getTopInstalledApps(limit: Int = 18): List<InstalledAppInfo> {
+    private fun queryLauncherActivities(): List<android.content.pm.ResolveInfo> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val activities = runCatching {
-            pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        // Do NOT pass MATCH_DEFAULT_ONLY for CATEGORY_LAUNCHER — many apps (e.g. WhatsApp)
+        // omit CATEGORY_DEFAULT on their launcher activity and would be filtered out.
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, 0)
+            }
         }.getOrDefault(emptyList())
+    }
+
+    fun getTopInstalledApps(limit: Int = 18): List<InstalledAppInfo> {
+        val pm = context.packageManager
+        val activities = queryLauncherActivities()
 
         val myPkg = context.packageName
         return activities
@@ -527,10 +540,17 @@ class DeviceActionExecutor(private val context: Context) {
         }
 
         val aliases = mapOf(
-            "whatsapp" to listOf("com.whatsapp", "whatsapp"),
+            "whatsapp business" to listOf("com.whatsapp.w4b", "com.whatsapp", "whatsapp business", "whatsapp"),
+            "whats app" to listOf("com.whatsapp", "com.whatsapp.w4b", "whatsapp"),
+            "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b", "whatsapp"),
+            "व्हाट्सऐप" to listOf("com.whatsapp", "com.whatsapp.w4b", "whatsapp"),
+            "व्हाट्सएप" to listOf("com.whatsapp", "com.whatsapp.w4b", "whatsapp"),
+            "वाट्सएप" to listOf("com.whatsapp", "com.whatsapp.w4b", "whatsapp"),
             "youtube" to listOf("com.google.android.youtube", "youtube"),
+            "यूट्यूब" to listOf("com.google.android.youtube", "youtube"),
             "insta" to listOf("com.instagram.android", "instagram"),
             "instagram" to listOf("com.instagram.android", "instagram"),
+            "इंस्टाग्राम" to listOf("com.instagram.android", "instagram"),
             "chrome" to listOf("com.android.chrome", "chrome"),
             "maps" to listOf("com.google.android.apps.maps", "maps"),
             "map" to listOf("com.google.android.apps.maps", "maps"),
@@ -538,6 +558,13 @@ class DeviceActionExecutor(private val context: Context) {
             "mail" to listOf("com.google.android.gm", "gmail", "email"),
             "spotify" to listOf("com.spotify.music", "spotify"),
             "telegram" to listOf("org.telegram.messenger", "telegram"),
+            "टेलीग्राम" to listOf("org.telegram.messenger", "telegram"),
+            "facebook" to listOf("com.facebook.katana", "facebook"),
+            "snapchat" to listOf("com.snapchat.android", "snapchat"),
+            "phonepe" to listOf("com.phonepe.app", "phonepe"),
+            "gpay" to listOf("com.google.android.apps.nbu.paisa.user", "gpay", "google pay"),
+            "google pay" to listOf("com.google.android.apps.nbu.paisa.user", "gpay", "google pay"),
+            "paytm" to listOf("net.one97.paytm", "paytm"),
             "calculator" to listOf("com.google.android.calculator", "calculator"),
             "calc" to listOf("com.google.android.calculator", "calculator"),
             "play store" to listOf("com.android.vending", "play store"),
@@ -549,14 +576,29 @@ class DeviceActionExecutor(private val context: Context) {
             "messages" to listOf("com.google.android.apps.messaging", "messages", "sms")
         )
 
-        val candidates = aliases.entries.firstOrNull { query.contains(it.key) }?.value ?: listOf(query)
+        val candidates = aliases.entries
+            .sortedByDescending { it.key.length }
+            .firstOrNull { query.contains(it.key) }
+            ?.value
+            ?: listOf(query)
 
         val pm = context.packageManager
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val installed = runCatching {
-            pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_DEFAULT_ONLY)
-        }.getOrDefault(emptyList())
 
+        // Try direct package lookup first (fastest and works even for apps without CATEGORY_DEFAULT)
+        for (term in candidates) {
+            if ('.' in term) {
+                val directIntent = runCatching { pm.getLaunchIntentForPackage(term) }.getOrNull()
+                if (directIntent != null) {
+                    return startSafe(
+                        directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        "Opened",
+                        "$rawName khol diya gaya."
+                    )
+                }
+            }
+        }
+
+        val installed = queryLauncherActivities()
         for (term in candidates) {
             val match = installed.firstOrNull { info ->
                 val pkg = info.activityInfo?.packageName?.lowercase(Locale.ROOT).orEmpty()
